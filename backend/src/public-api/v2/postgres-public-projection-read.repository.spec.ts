@@ -51,8 +51,8 @@ describe("PostgresPublicProjectionReadRepository", () => {
       }
     ]);
     const sql = normalizedSql(database.query.mock.calls[0]?.[0]);
-    expect(sql).toContain("payload.visibility = 'public'");
-    expect(sql).toContain("payload.lifecycle = ANY($1::text[])");
+    expect(sql).toContain("COALESCE(live.visibility, payload.visibility) = 'public'");
+    expect(sql).toContain("COALESCE(live.tournament_summary->>'lifecycle', payload.lifecycle) = ANY($1::text[])");
     expect(database.query.mock.calls[0]?.[1]).toEqual([[
       "setup_published", "pod_play", "seeding_review", "playoffs"
     ]]);
@@ -181,9 +181,10 @@ describe("PostgresPublicProjectionReadRepository", () => {
       match
     });
     const sql = normalizedSql(database.query.mock.calls[0]?.[0]);
-    expect(sql).toContain("tournament.projection_version = match.projection_version");
-    expect(sql).toContain("selected.projection_version = match.projection_version");
-    expect(sql).toContain("tournament.visibility = 'public'");
+    expect(sql).toContain("match.projection_version = tournament.projection_version");
+    expect(sql).toContain("tournament.projection_version = COALESCE(live.baseline_projection_version, selected.projection_version)");
+    expect(sql).toContain("checkpoint.projection_version <= selected.projection_version");
+    expect(sql).toContain("COALESCE(live.visibility, tournament.visibility) = 'public'");
   });
 
   it("resolves only an active materialized public match for comment integration", async () => {
@@ -201,7 +202,7 @@ describe("PostgresPublicProjectionReadRepository", () => {
     });
     const sql = normalizedSql(database.query.mock.calls[0]?.[0]);
     expect(sql).toContain("projection.status = 'active'");
-    expect(sql).toContain("tournament.visibility = 'public'");
+    expect(sql).toContain("COALESCE(live.visibility, tournament.visibility) = 'public'");
     expect(database.query.mock.calls[0]?.[1]).toEqual(["match-1"]);
   });
 

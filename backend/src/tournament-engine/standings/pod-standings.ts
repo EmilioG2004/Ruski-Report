@@ -125,6 +125,9 @@ function evaluateMatch(
     revisionId: match.revisionId ?? null,
     statisticRunId: match.statisticRunId ?? null,
     statisticInputDigest: match.statisticInputDigest ?? null,
+    ...(match.liveSource === undefined ? {} : {
+      liveSource: match.liveSource
+    }),
     status: match.status,
     scoreAvailability: match.scoreAvailability
   };
@@ -562,10 +565,19 @@ function validateMatch(
     issue(issues, "INVALID_MATCH_ID", "Match identity must be a stable UUID.", `${path}.matchId`);
   }
   const hasRevision = match.revisionId !== undefined;
+  const hasLiveSource = match.liveSource !== undefined;
   if (hasRevision && !isStableUuid(match.revisionId as string)) {
     issue(issues, "INVALID_REVISION_ID", "Revision identity must be a stable UUID.", `${path}.revisionId`);
   }
-  if (!hasRevision && match.status !== "scheduled") {
+  if (hasRevision && hasLiveSource) {
+    issue(
+      issues,
+      "MULTIPLE_MATCH_SOURCES",
+      "A match cannot use revision and live-scorecard provenance together.",
+      path
+    );
+  }
+  if (!hasRevision && !hasLiveSource && match.status !== "scheduled") {
     issue(issues, "ACTIVE_REVISION_REQUIRED", "Resolved or active matches require an active revision.", `${path}.revisionId`);
   }
   if (hasRevision) {
@@ -580,6 +592,9 @@ function validateMatch(
       match.statisticInputDigest !== undefined) {
     issue(issues, "ORPHANED_STATISTIC_INPUT", "Statistic provenance requires an active revision.", path);
   }
+  if (hasLiveSource) {
+    validateLiveSource(match, path, issues);
+  }
   validateStatusAvailability(match, path, issues);
   if (match.teams[0].teamId === match.teams[1].teamId) {
     issue(issues, "DUPLICATE_MATCH_TEAM", "A match requires two distinct teams.", `${path}.teams`);
@@ -591,6 +606,49 @@ function validateMatch(
     validateTeamNumbers(team, `${path}.teams[${teamIndex}]`, issues);
   });
   validateResultsAndScores(match, path, issues);
+}
+
+function validateLiveSource(
+  match: PodStandingMatchInput,
+  path: string,
+  issues: PodStandingsValidationIssue[]
+): void {
+  const source = match.liveSource;
+  if (source === undefined) return;
+  if (typeof source !== "object" || source === null) {
+    issue(
+      issues,
+      "INVALID_LIVE_SOURCE",
+      "Live standings provenance must be an object.",
+      `${path}.liveSource`
+    );
+    return;
+  }
+  if (!isStableUuid(source.sessionId)) {
+    issue(
+      issues,
+      "INVALID_LIVE_SESSION_ID",
+      "Live standings provenance requires a stable scoring-session identity.",
+      `${path}.liveSource.sessionId`
+    );
+  }
+  if (!positiveInteger(source.currentVersion)) {
+    issue(
+      issues,
+      "INVALID_LIVE_SESSION_VERSION",
+      "Live standings provenance requires a positive pinned session version.",
+      `${path}.liveSource.currentVersion`
+    );
+  }
+  if (match.revisionId === undefined &&
+      (match.status !== "in_progress" || match.scoreAvailability !== "partial")) {
+    issue(
+      issues,
+      "INVALID_LIVE_SOURCE_STATUS",
+      "Revision-free live provenance is valid only for an in-progress partial match.",
+      path
+    );
+  }
 }
 
 function validateStatusAvailability(

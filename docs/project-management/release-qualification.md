@@ -178,3 +178,54 @@ Release approval requires all of the following from the same release candidate:
 
 Any failure or blocked item stops the release. Do not modify the database or
 begin rollout merely because the local summary completed.
+
+## Native live scoring
+
+[Issue #65](https://github.com/EmilioG2004/Ruski-Report/issues/65) covers the
+live scoring release. Record evidence for the candidate separately from the
+Phase 7 release. Set `LIVE_SCORING_SOAK=1` and point `TEST_DATABASE_URL`
+to a disposable loopback database named `ruski_live_soak_test` when running
+`node scripts/release-qualification/run.mjs live-scoring-local`.
+Use the existing `local` command with a second disposable populated rehearsal
+database for the complete backend, migration, and unsigned iOS archive checks.
+
+### Release and canary
+
+1. Take and verify a restorable backup before enablement. Rehearse migration
+   from schema 13 through 16 on a disposable restore, verify the protected
+   legacy rows and public reads, and check that a second migration applies zero
+   changes.
+2. Deploy the reader that handles both stored projection formats with
+   `LIVE_SCORING_ENABLED=false`. Confirm the public score, history, and comment
+   endpoints against the existing data. Configure an independent random
+   `SCOREKEEPER_AUTH_SECURITY_SECRET` of at least 32 bytes through the API
+   environment.
+3. Qualify the candidate on isolated Raspberry Pi-class hardware with durable
+   SSD-backed PostgreSQL. Run eight active scorecards with heartbeat, public
+   views, receipt replay, and a long game with repeated overtime. Review
+   transaction p95 of at most 250 ms, transaction p99 of at most 500 ms, and
+   p95 tap-to-visible of at most 2 seconds. Record CPU, resident memory, lock
+   waits, projection growth, and recovery evidence. Verify the iOS scoring
+   flow on the physical device and record the approved canary window and
+   release decision.
+4. After approval, enable scoring for the canary deployment and grant
+   scorekeeper assignments for its pilot tournament. In the administrator
+   **Scorekeepers** page, create individual invitations and share each token
+   through a private channel. Scorekeepers use the app’s **Scoring** button to
+   activate the invitation and select their assigned match.
+5. Review writer conflicts, authentication failures, commit and public update
+   latency, and storage growth during the canary. Generate a workbook to verify
+   that the exported scorecard follows the canonical match state. When a live
+   match needs to continue in Excel, use the audited **Hand off to Excel**
+   action and start editing a current generated workbook.
+
+### Rollback
+
+On an unsafe scoring or integrity failure, disable scorer mutations with
+`LIVE_SCORING_ENABLED=false` and keep the dual-format reader in service. Recheck
+the active scoreboard and the last accepted receipts. Capture a backup of the
+current state and record the last accepted session and projection versions
+before an approved database restore. A previous backend build needs the
+compatible pre-enable database and a plan to reconcile accepted scoring from
+the saved current state before live scoring resumes. Verify legacy reads and
+public projections after recovery.

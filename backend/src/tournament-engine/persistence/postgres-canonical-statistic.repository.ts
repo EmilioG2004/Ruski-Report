@@ -384,58 +384,57 @@ implements CanonicalStatisticPersistenceContract {
         input.createdAt
       ]
     );
-    for (const value of input.values) {
-      await this.insertValue(executor, input, value);
-    }
+    await this.insertValues(executor, input, input.values);
   }
 
-  private insertValue(
+  private insertValues(
     executor: EnginePostgresExecutor,
     run: { runId: string; tournamentId: string },
-    value: CanonicalStatisticValue
+    values: readonly CanonicalStatisticValue[]
   ): Promise<unknown> {
-    const valueId = createUuidV5(run.runId, [
-      value.scope,
-      value.matchId ?? "none",
-      value.podId ?? "none",
-      value.stage,
-      value.subjectType,
-      value.subjectId,
-      value.metric
-    ].join(":"));
+    const rows = values.map((value) => ({
+      id: createUuidV5(run.runId, [
+        value.scope,
+        value.matchId ?? "none",
+        value.podId ?? "none",
+        value.stage,
+        value.subjectType,
+        value.subjectId,
+        value.metric
+      ].join(":")),
+      scope: value.scope,
+      match_id: value.matchId ?? null,
+      pod_id: value.podId ?? null,
+      stage: value.stage,
+      subject_type: value.subjectType,
+      subject_id: value.subjectId,
+      metric: value.metric,
+      numerator: value.numerator,
+      denominator: value.denominator,
+      value: value.value
+    }));
     return executor.query(
       `
         INSERT INTO engine_canonical_statistic_values (
           id, tournament_id, statistic_run_id, scope, match_id, pod_id,
           stage, subject_type, subject_id, metric,
           numerator, denominator, value, metadata
-        ) VALUES (
-          $1::uuid, $2::uuid, $3::uuid, $4, $5::uuid, $6::uuid,
-          $7, $8, $9::uuid, $10,
-          $11::numeric, $12::numeric,
+        )
+        SELECT id, $1::uuid, $2::uuid, scope, match_id, pod_id,
+          stage, subject_type, subject_id, metric, numerator, denominator,
           CASE
-            WHEN $10 = 'shooting_percentage' AND $12::numeric > 0
-              THEN $11::numeric / $12::numeric
-            ELSE $13::numeric
+            WHEN metric = 'shooting_percentage' AND denominator > 0
+              THEN numerator / denominator
+            ELSE value
           END,
           '{}'::jsonb
+        FROM jsonb_to_recordset($3::jsonb) AS statistic (
+          id uuid, scope text, match_id uuid, pod_id uuid, stage text,
+          subject_type text, subject_id uuid, metric text,
+          numerator numeric, denominator numeric, value numeric
         )
       `,
-      [
-        valueId,
-        run.tournamentId,
-        run.runId,
-        value.scope,
-        value.matchId ?? null,
-        value.podId ?? null,
-        value.stage,
-        value.subjectType,
-        value.subjectId,
-        value.metric,
-        value.numerator,
-        value.denominator,
-        value.value
-      ]
+      [run.tournamentId, run.runId, writeEngineJson(rows)]
     );
   }
 

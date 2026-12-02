@@ -2,6 +2,7 @@ import { Injectable } from "@nestjs/common";
 
 import { PostgresDatabase } from "../../database";
 import { TournamentSnapshot } from "../../games";
+import { lockEngineTournament } from "../../tournament-engine/persistence/postgres-engine-executor";
 import {
   repositoryFailure,
   repositorySuccess,
@@ -37,6 +38,13 @@ export class PostgresTournamentSnapshotRepository
         "SELECT pg_advisory_xact_lock(hashtext($1))",
         [tournament.id]
       );
+      if (await usesNativeScoring(executor, tournament.id)) {
+        return repositoryFailure({
+          code: "conflict",
+          message: "Use the canonical workbook workflow for a tournament with native scoring.",
+          metadata: { reason: "native_scoring_source" }
+        });
+      }
       const previousVersion = await findActiveVersion(executor, tournament.id);
       const snapshotVersion = Math.max(
         tournament.version,
@@ -96,6 +104,31 @@ export class PostgresTournamentSnapshotRepository
       );
     }
   }
+}
+
+async function usesNativeScoring(
+  executor: ReturnType<typeof selectPostgresExecutor>,
+  publicTournamentId: string
+): Promise<boolean> {
+  const found = await executor.query<{ id: string }>(`
+    SELECT id FROM engine_tournaments WHERE public_key = $1
+  `, [publicTournamentId]);
+  const canonicalId = found.rows[0]?.id;
+  if (canonicalId === undefined) return false;
+
+  await lockEngineTournament(executor, canonicalId);
+  const result = await executor.query<{ native: boolean }>(`
+    SELECT EXISTS (
+      SELECT 1 FROM engine_live_scoring_sessions session
+      WHERE session.tournament_id = $1::uuid AND session.started_at IS NOT NULL
+    ) OR EXISTS (
+      SELECT 1 FROM engine_match_writer_leases lease
+      JOIN engine_matches match ON match.id = lease.match_id
+      WHERE match.tournament_id = $1::uuid AND lease.mode = 'in_app_live'
+        AND lease.released_at IS NULL AND lease.expires_at > clock_timestamp()
+    ) AS native
+  `, [canonicalId]);
+  return result.rows[0]?.native === true;
 }
 
 async function findActiveVersion(

@@ -199,6 +199,9 @@ Acts as an adapter:
 Acts as a second adapter into the same match command/event boundary. It must not
 introduce another score calculation or statistics implementation.
 
+The native scorecard follow-up uses the command, publication, and workbook
+contracts in [ADR 0008](decisions/0008-live-scoring-command-materialization.md).
+
 ## Configurable Tournament Engine
 
 ### Supported Format

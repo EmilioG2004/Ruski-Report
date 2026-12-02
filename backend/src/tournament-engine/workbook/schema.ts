@@ -1,6 +1,21 @@
 export const CANONICAL_WORKBOOK_MAGIC = "ruski-report-canonical-workbook";
-export const CANONICAL_WORKBOOK_SCHEMA_VERSION = 1;
-export const CANONICAL_SCORECARD_LAYOUT_VERSION = 1;
+export const LEGACY_CANONICAL_WORKBOOK_SCHEMA_VERSION = 1;
+export const LEGACY_CANONICAL_SCORECARD_LAYOUT_VERSION = 1;
+export const CANONICAL_WORKBOOK_SCHEMA_VERSION = 2;
+export const CANONICAL_SCORECARD_LAYOUT_VERSION = 2;
+
+export function isSupportedCanonicalWorkbookVersion(
+  workbookSchemaVersion: number,
+  scorecardLayoutVersion: number
+): boolean {
+  return (
+    workbookSchemaVersion === LEGACY_CANONICAL_WORKBOOK_SCHEMA_VERSION &&
+    scorecardLayoutVersion === LEGACY_CANONICAL_SCORECARD_LAYOUT_VERSION
+  ) || (
+    workbookSchemaVersion === CANONICAL_WORKBOOK_SCHEMA_VERSION &&
+    scorecardLayoutVersion === CANONICAL_SCORECARD_LAYOUT_VERSION
+  );
+}
 
 export const CANONICAL_WORKBOOK_SHEETS = Object.freeze({
   control: "Control",
@@ -46,7 +61,10 @@ export const CANONICAL_SCORECARD = Object.freeze({
     playerId: "Z",
     rosterMembershipId: "AA"
   },
-  hiddenColumns: { start: 22, end: 27 }
+  rowProvenanceColumns: { left: "AB", right: "AC" },
+  hiddenColumns: { start: 22, end: 29 },
+  firstShotRow: 10,
+  legacyEndRow: 89
 });
 
 export const CANONICAL_SCORECARD_METADATA_KEYS = Object.freeze([
@@ -91,8 +109,8 @@ export const CANONICAL_WORKBOOK_LIMITS = Object.freeze({
   maximumEntryCount: 512,
   maximumCompressionRatio: 200,
   maximumWorksheetCount: 260,
-  maximumScorecardRows: 89,
-  maximumScorecardColumns: 27,
+  maximumScorecardRows: 1_048_576,
+  maximumScorecardColumns: 29,
   previewLifetimeSeconds: 24 * 60 * 60,
   writerLeaseSeconds: 5 * 60
 });

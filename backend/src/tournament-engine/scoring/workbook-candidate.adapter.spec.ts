@@ -173,6 +173,96 @@ describe("canonical workbook candidate scoring", () => {
     expect(previewWorkbookCandidate(v2).reduction.match.makes).toBe(1);
   });
 
+  it("materializes dynamic v3 rows with preserved repeated-overtime ordering", () => {
+    const original = fixture(2, [
+      marker(1, 10, { make: true })
+    ]);
+    const originalRows = original.envelope.rows as Array<Record<string, unknown>>;
+    const extraRows = ([1, 2] as const).flatMap((sideNumber) =>
+      Array.from({ length: 5 }, (_, index) => {
+        const worksheetRow = 90 + index;
+        const rosterSlot = (worksheetRow - 10) % 2 + 1;
+        const team = original.teams[sideNumber - 1];
+        const player = team.players[rosterSlot - 1];
+        return {
+          sideNumber,
+          worksheetRow,
+          shotNumber: Math.floor((worksheetRow - 10) / 2) + 1,
+          teamId: team.teamId,
+          playerId: player.playerId,
+          rosterMembershipId: player.rosterMembershipId,
+          rosterSlot,
+          markers: markerValues(
+            sideNumber === 1 && worksheetRow === 94 ? { make: true } : {}
+          ),
+          ...(sideNumber === 1 && worksheetRow === 94 ? {
+            provenance: {
+              shotOccurrenceId: rawUuid(7_094),
+              shotSequence: 52,
+              phase: "overtime",
+              overtimeRound: 2,
+              turnNumber: 41,
+              teamTurnOrder: 1,
+              shotInTeamTurn: rosterSlot
+            }
+          } : {})
+        };
+      })
+    );
+    const rows = [...originalRows, ...extraRows].map((row) =>
+      row.sideNumber === 1 && row.worksheetRow === 10
+        ? {
+          ...row,
+          provenance: {
+            shotOccurrenceId: rawUuid(7_010),
+            shotSequence: 2,
+            phase: "normal",
+            overtimeRound: 0,
+            turnNumber: 1,
+            teamTurnOrder: 1,
+            shotInTeamTurn: 1
+          }
+        }
+        : row
+    );
+    const candidate = replaceEnvelope({
+      ...original,
+      envelopeSchemaVersion: 3
+    }, {
+      contract: "workbook-match-revision-candidate-v3",
+      workbookSchemaVersion: 2,
+      scorecardLayoutVersion: 2,
+      rows,
+      phaseTransitions: [
+        {
+          occurrenceId: rawUuid(7_001),
+          sequence: 1,
+          fromPhase: null,
+          toPhase: { kind: "normal", overtimeRound: 0 },
+          selectedTeamId: null
+        },
+        {
+          occurrenceId: rawUuid(7_051),
+          sequence: 51,
+          fromPhase: { kind: "overtime", overtimeRound: 1 },
+          toPhase: { kind: "overtime", overtimeRound: 2 },
+          selectedTeamId: null
+        }
+      ]
+    });
+
+    const preview = previewWorkbookCandidate(candidate);
+    expect(preview.events.map((event) => event.type)).toEqual([
+      "phase_transition", "shot_attempt", "phase_transition", "shot_attempt"
+    ]);
+    expect(preview.events[3].shotAttempt).toMatchObject({
+      phase: "overtime",
+      turnNumber: 41,
+      shotInTeamTurn: 1
+    });
+    expect(preview.reduction.match.makes).toBe(2);
+  });
+
   it("produces deterministic retries and distinct A-B-A correction identities", () => {
     const candidateA = fixture(2, [marker(1, 10, { miss: true })]);
     const first = materialize(candidateA);

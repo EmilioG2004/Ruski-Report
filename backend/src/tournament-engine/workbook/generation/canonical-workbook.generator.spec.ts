@@ -80,8 +80,8 @@ describe("generateCanonicalTournamentWorkbook", () => {
     const sheet = requireWorksheet(workbook, firstManifest?.sheetName);
     expect(readLocalMetadata(sheet)).toEqual({
       magic: "ruski-report-canonical-workbook",
-      workbookSchemaVersion: 1,
-      scorecardLayoutVersion: 1,
+      workbookSchemaVersion: 2,
+      scorecardLayoutVersion: 2,
       tournamentId: input.tournament.id,
       generationId: input.generation.id,
       generationRevision: input.generation.revision,
@@ -104,7 +104,7 @@ describe("generateCanonicalTournamentWorkbook", () => {
       2,
       2
     ]);
-    for (let column = 22; column <= 27; column += 1) {
+    for (let column = 22; column <= 29; column += 1) {
       expect(sheet.getColumn(column).hidden).toBe(true);
     }
   });
@@ -411,6 +411,74 @@ describe("generateCanonicalTournamentWorkbook", () => {
       .toBe(true);
   });
 
+  it("extends formulas, hidden provenance, and print bounds beyond eighty rows", async () => {
+    const input = createSmallInput();
+    const match = input.matches[0];
+    if (match === undefined || match.stage !== "pod_play") {
+      throw new Error("Dynamic scorecard fixture match is missing.");
+    }
+    const participantTeam = (teamId: typeof match.participantTeamIds[number]) => {
+      const team = input.teams.find((candidate) => candidate.id === teamId);
+      if (team === undefined) throw new Error("Dynamic scorecard team is missing.");
+      return { teamId, players: team.players };
+    };
+    const participantTeams = [
+      participantTeam(match.participantTeamIds[0]),
+      participantTeam(match.participantTeamIds[1])
+    ] as const;
+    const rows = Array.from({ length: 85 }, (_, index) => {
+      const player = participantTeams[0].players[index % 2];
+      if (player === undefined) throw new Error("Dynamic scorecard player is missing.");
+      return {
+        sideNumber: 1 as const,
+        worksheetRow: index + 10,
+        shotNumber: Math.floor(index / 2) + 1,
+        playerId: player.id,
+        rosterMembershipId: player.rosterMembershipId,
+        rosterSlot: player.rosterSlot,
+        markers: {
+          miss: false, make: true, splashOut: false, guy: false,
+          tri: false, di: false, vom: false
+        },
+        provenance: {
+          shotOccurrenceId: `00000000-0000-4000-8000-${String(
+            600_000 + index
+          ).padStart(12, "0")}`,
+          shotSequence: index + 1,
+          phase: index < 70 ? "normal" : "overtime",
+          overtimeRound: index < 70 ? 0 : 2
+        }
+      };
+    });
+    const generated = await generateCanonicalTournamentWorkbook({
+      ...input,
+      matches: [{
+        ...match,
+        participantRosters: participantTeams,
+        scorecardSource: {
+          status: "LIVE GAME",
+          rows,
+          phaseTransitions: []
+        }
+      }, ...input.matches.slice(1)]
+    });
+    const workbook = await loadWorkbook(generated);
+    const worksheet = requireWorksheet(workbook, "P01-R01-M01");
+
+    expect(worksheet.getCell("W18").value).toBe(94);
+    expect(worksheet.pageSetup.printArea).toBe("B1:S94");
+    expect(formula(worksheet.getCell("D3"))).toContain("D$10:D$94");
+    expect(worksheet.getCell("E94").value).toBe("X");
+    expect(worksheet.getCell("E94").dataValidation).toMatchObject({
+      type: "list",
+      allowBlank: true,
+      formulae: ['"X"']
+    });
+    expect(String(worksheet.getCell("AB94").value)).toContain(
+      '"overtimeRound":2'
+    );
+  });
+
   it.each([3, 8])(
     "supports a deterministic %i-player scorecard contract",
     async (playersPerTeam) => {
@@ -572,6 +640,37 @@ describe("generateCanonicalTournamentWorkbook", () => {
     expect(game.getCell("B1").alignment?.shrinkToFit).toBe(true);
     expect(game.getCell("C3").value).toContain("Zoë");
     expect(scanFormulaErrors(workbook)).toEqual([]);
+  });
+
+  it("writes formula-looking participant text as inert cell values", async () => {
+    const input = createSmallInput();
+    const formulaText = '=HYPERLINK("https://invalid.example","name")';
+    const firstTeam = input.teams[0];
+    if (firstTeam === undefined) throw new Error("Formula fixture team is missing.");
+    const generated = await generateCanonicalTournamentWorkbook({
+      ...input,
+      teams: input.teams.map((team, teamIndex) => teamIndex === 0
+        ? {
+          ...team,
+          name: formulaText,
+          players: team.players.map((player, playerIndex) => playerIndex === 0
+            ? { ...player, displayName: formulaText }
+            : player)
+        }
+        : team)
+    });
+    const workbook = await loadWorkbook(generated);
+    const match = input.matches.find((candidate) =>
+      candidate.participantTeamIds.includes(firstTeam.id)
+    );
+    if (match === undefined) throw new Error("Formula fixture match is missing.");
+    const worksheet = requireWorksheet(workbook, sheetNameForMatch(generated, match.id));
+    const sideIndex = match.participantTeamIds.indexOf(firstTeam.id);
+
+    expect(worksheet.getCell(sideIndex === 0 ? "B8" : "K8").value)
+      .toBe(formulaText);
+    expect(worksheet.getCell(sideIndex === 0 ? "W20" : "W28").value)
+      .toBe(formulaText);
   });
 
   it("rejects draft and identity-inconsistent generation inputs", async () => {

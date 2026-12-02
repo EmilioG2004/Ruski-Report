@@ -23,6 +23,7 @@ import {
   PublicScoreAvailability,
   PublicTournamentLifecycle
 } from "./contracts";
+import { hydrateLiveMatch, overlayLiveTournament } from "./live-match-projection";
 
 interface TournamentRow {
   public_key: string;
@@ -216,8 +217,32 @@ export async function readCanonicalPublicProjectionSource(
   const bracketRows = await readBracket(executor, tournamentId);
   const sourcePointers = await readPointers(executor, tournamentId);
   const statistics = buildStatistics(statisticRows);
+  const openRows = (await executor.query<{
+    match_id: string;
+    session_id: string;
+    session_version: string;
+    match_detail_stub: CanonicalPublicMatch;
+  }>(`
+    SELECT session.match_id, session.id AS session_id,
+           checkpoint.session_version::text, checkpoint.match_detail_stub
+    FROM engine_live_scoring_sessions session
+    JOIN engine_matches match ON match.id = session.match_id
+    JOIN engine_live_public_projection_checkpoints checkpoint
+      ON checkpoint.tournament_id = session.tournament_id
+     AND checkpoint.projection_version = session.latest_projection_version
+     AND checkpoint.session_id = session.id
+    WHERE session.tournament_id = $1::uuid AND session.status IN ('open', 'handed_off')
+      AND match.status = 'in_progress' AND match.active_revision_id IS NULL
+    ORDER BY session.match_id
+  `, [tournamentId])).rows;
+  const liveDetails = new Map<string, CanonicalPublicMatch>();
+  for (const open of openRows) {
+    liveDetails.set(open.match_id, await hydrateLiveMatch(
+      executor, open.match_detail_stub, open.session_id, Number(open.session_version)
+    ));
+  }
   const matches = matchRows.map((row) => {
-    const detail = buildMatch(
+    const detail = liveDetails.get(row.id) ?? buildMatch(
       row,
       participantRows.filter((item) => item.match_id === row.id),
       eventRows.filter((item) => item.match_id === row.id),
@@ -233,7 +258,7 @@ export async function readCanonicalPublicProjectionSource(
     };
   });
   const summary = toTournamentSummary(tournament);
-  const detail: CanonicalPublicTournament = {
+  const detail = overlayLiveTournament({
     ...summary,
     format: {
       formatVersion: tournament.format_version,
@@ -257,7 +282,7 @@ export async function readCanonicalPublicProjectionSource(
     statistics,
     matches: matches.map((item) => item.summary),
     bracket: buildBracket(bracketRows)
-  };
+  }, null, [...liveDetails.values()]);
   validateSource(detail, matches);
   return {
     tournamentRowVersion: Number(tournament.row_version),
@@ -265,7 +290,12 @@ export async function readCanonicalPublicProjectionSource(
     tournamentSummary: summary,
     tournamentDetail: detail,
     matches,
-    sourcePointers
+    sourcePointers: {
+      ...sourcePointers,
+      ...Object.fromEntries(openRows.map((open) => [
+        `liveMatch:${open.match_id}`, `${open.session_id}:${open.session_version}`
+      ]))
+    }
   };
 }
 

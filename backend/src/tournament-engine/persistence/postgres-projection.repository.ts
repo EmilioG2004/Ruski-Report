@@ -178,10 +178,14 @@ implements ProjectionRepositoryContract {
     const tournamentDetailDigest = digestCanonicalPublicJson(
       source.tournamentDetail
     );
-    const matchDigests = source.matches.map((match) => ({
-      id: match.detail.id,
-      summary: digestCanonicalPublicJson(match.summary),
-      detail: digestCanonicalPublicJson(match.detail)
+    const matchPayloads = source.matches.map((match) => ({
+      match_id: match.engineMatchId,
+      match_public_key: match.detail.id,
+      summary_payload: match.summary,
+      detail_payload: match.detail,
+      summary_digest: digestCanonicalPublicJson(match.summary),
+      detail_digest: digestCanonicalPublicJson(match.detail),
+      source_match_row_version: match.sourceMatchRowVersion
     }));
     const sourceDigest = digestCanonicalPublicJson({
       contractVersion: PUBLIC_PROJECTION_CONTRACT_VERSION,
@@ -189,7 +193,11 @@ implements ProjectionRepositoryContract {
       sourcePointers: source.sourcePointers,
       tournamentSummaryDigest,
       tournamentDetailDigest,
-      matchDigests
+      matchDigests: matchPayloads.map((match) => ({
+        id: match.match_public_key,
+        summary: match.summary_digest,
+        detail: match.detail_digest
+      }))
     });
     await this.assertSourceIsNotActive(
       executor,
@@ -240,35 +248,21 @@ implements ProjectionRepositoryContract {
       serializeCanonicalPublicJson(source.sourcePointers),
       input.createdAt
     ]);
-    for (const match of source.matches) {
-      const digests = matchDigests.find((item) => item.id === match.detail.id);
-      if (digests === undefined) {
-        throw new EnginePersistenceInvariantError(
-          "Canonical match digest could not be resolved."
-        );
-      }
-      await executor.query(`
-        INSERT INTO engine_public_match_projection_payloads (
-          tournament_id, projection_version, match_id, match_public_key,
-          summary_payload, detail_payload, summary_digest, detail_digest,
-          source_match_row_version, created_at
-        ) VALUES (
-          $1::uuid, $2, $3::uuid, $4, $5::jsonb, $6::jsonb,
-          $7, $8, $9, $10
-        )
-      `, [
-        input.tournamentId,
-        version,
-        match.engineMatchId,
-        match.detail.id,
-        serializeCanonicalPublicJson(match.summary),
-        serializeCanonicalPublicJson(match.detail),
-        digests.summary,
-        digests.detail,
-        match.sourceMatchRowVersion,
-        input.createdAt
-      ]);
-    }
+    await executor.query(`
+      INSERT INTO engine_public_match_projection_payloads (
+        tournament_id, projection_version, match_id, match_public_key,
+        summary_payload, detail_payload, summary_digest, detail_digest,
+        source_match_row_version, created_at
+      )
+      SELECT $1::uuid, $2, match_id, match_public_key,
+        summary_payload, detail_payload, summary_digest, detail_digest,
+        source_match_row_version, $3
+      FROM jsonb_to_recordset($4::jsonb) AS payload (
+        match_id uuid, match_public_key text,
+        summary_payload jsonb, detail_payload jsonb,
+        summary_digest text, detail_digest text, source_match_row_version bigint
+      )
+    `, [input.tournamentId, version, input.createdAt, writeEngineJson(matchPayloads)]);
     await executor.query(`
       UPDATE engine_projection_versions
       SET status = 'ready', ready_at = $3

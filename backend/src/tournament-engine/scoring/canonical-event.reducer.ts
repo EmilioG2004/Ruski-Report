@@ -108,7 +108,7 @@ function applyAttempt(
     );
   }
   const subjects = requireSubjects(event, teams, players, path);
-  const expectedCupDelta = cupDeltaFor(
+  const expectedCupDelta = canonicalRuskiCupDelta(
     attempt.outcome,
     attempt.classification,
     `${path}.shotAttempt`
@@ -139,10 +139,10 @@ function applyAttempt(
   });
 }
 
-function cupDeltaFor(
+export function canonicalRuskiCupDelta(
   outcome: "make" | "miss",
   classification: "guy" | "di" | "tri" | "splash_out" | undefined,
-  path: string
+  path = "shotAttempt"
 ): number {
   if (outcome === "make") {
     if (classification !== undefined) {

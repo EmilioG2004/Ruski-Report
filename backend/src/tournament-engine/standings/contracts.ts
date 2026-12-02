@@ -33,11 +33,18 @@ export interface PodStandingMatchTeamInput {
   readonly cupsAgainst: number;
 }
 
+/** Pins the compact native scorecard used for a blocking partial match. */
+export interface PodStandingLiveSource {
+  readonly sessionId: string;
+  readonly currentVersion: number;
+}
+
 export interface PodStandingMatchInput {
   readonly matchId: MatchId;
   readonly revisionId?: MatchRevisionId;
   readonly statisticRunId?: string;
   readonly statisticInputDigest?: string;
+  readonly liveSource?: PodStandingLiveSource;
   readonly status: MatchStatus;
   readonly scoreAvailability: ScoreAvailability;
   readonly teams: readonly [
@@ -88,6 +95,7 @@ export interface PodStandingMatchCalculationInput {
   readonly revisionId: MatchRevisionId | null;
   readonly statisticRunId: string | null;
   readonly statisticInputDigest: string | null;
+  readonly liveSource?: PodStandingLiveSource;
   readonly status: MatchStatus;
   readonly scoreAvailability: ScoreAvailability;
   readonly disposition: PodStandingMatchDisposition;
