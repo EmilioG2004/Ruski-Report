@@ -33,6 +33,21 @@ export async function lockEngineTournament(
   );
 }
 
+/** Acquire before the match lock. A shared holder must never upgrade to exclusive. */
+export async function lockEngineTournamentForLiveUpdate(
+  executor: EnginePostgresExecutor,
+  tournamentId: string
+): Promise<void> {
+  await executor.query(
+    `
+      SELECT pg_advisory_xact_lock_shared(
+        hashtextextended('engine:tournament:' || $1::text, 0)
+      )
+    `,
+    [tournamentId]
+  );
+}
+
 export async function lockEngineMatch(
   executor: EnginePostgresExecutor,
   matchId: string
@@ -45,6 +60,23 @@ export async function lockEngineMatch(
     `,
     [matchId]
   );
+}
+
+/** A rollback can point at a baseline that already has a different checkpoint history. */
+export async function liveProjectionWasReactivated(
+  executor: EnginePostgresExecutor,
+  tournamentId: string
+): Promise<boolean> {
+  const result = await executor.query<{ reactivated: boolean }>(`
+    SELECT EXISTS (
+      SELECT 1 FROM engine_projection_versions newer
+      WHERE newer.tournament_id = active.tournament_id
+        AND newer.version > active.projection_version AND newer.activated_at IS NOT NULL
+    ) AS reactivated
+    FROM engine_active_projection_versions active
+    WHERE active.tournament_id = $1::uuid
+  `, [tournamentId]);
+  return result.rows[0]?.reactivated === true;
 }
 
 export async function writeEngineAuditEvent(

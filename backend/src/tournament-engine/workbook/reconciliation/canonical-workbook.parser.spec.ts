@@ -2,8 +2,11 @@ import { Workbook } from "exceljs";
 
 import { parseStableUuid } from "../../domain";
 import { CanonicalWorkbookParser } from "./canonical-workbook.parser";
+import { canonicalSha256 } from "../canonical-json";
+import { createSemanticSheetFingerprint } from "./semantic-fingerprint";
 import {
   copyBlankWorksheet,
+  createSanitizedDynamicWorkbookFixture,
   createSanitizedMultiPlayerWorkbookFixture,
   createSanitizedPlayerCountWorkbookFixture,
   createSanitizedWorkbookFixture,
@@ -30,6 +33,239 @@ describe("canonical workbook parser and preview", () => {
       .toHaveLength(0);
     expect(preview.observations.filter((item) => item.decision === "unchanged"))
       .toHaveLength(3);
+  });
+
+  it("round-trips dynamic rows and repeated overtime as an unchanged canonical snapshot", async () => {
+    const fixture = await createSanitizedDynamicWorkbookFixture();
+    const parsed = await parser.parse({ buffer: fixture.buffer, scope: fixture.scope });
+    const scorecard = parsed.scorecards.find((sheet) =>
+      sheet.matchId === fixture.matchIds[0]
+    );
+    if (scorecard === undefined) throw new Error("Dynamic scorecard is missing.");
+
+    expect(scorecard.workbookSchemaVersion).toBe(2);
+    expect(scorecard.scorecardLayoutVersion).toBe(2);
+    expect(scorecard.scorecardEndRow).toBe(94);
+    expect(scorecard.rows).toHaveLength(170);
+    expect(scorecard.rows.find((row) =>
+      row.sideNumber === 1 && row.worksheetRow === 94
+    )).toMatchObject({
+      markers: { make: false, miss: true, vom: true },
+      provenance: { phase: "overtime", overtimeRound: 2 }
+    });
+    expect((scorecard.phaseTransitions ?? []).map((transition) =>
+      (transition.toPhase as { overtimeRound: number }).overtimeRound
+    )).toEqual([0, 1, 2]);
+
+    const preview = createWorkbookReconciliationPreview({
+      parsed,
+      scope: fixture.scope
+    });
+    expect(preview.observations.find((item) =>
+      item.matchId === fixture.matchIds[0]
+    )?.decision).toBe("unchanged");
+  });
+
+  it("rejects hidden occurrence and phase metadata changes against the trusted artifact", async () => {
+    const fixture = await createSanitizedDynamicWorkbookFixture();
+    const trusted = await parser.parse({
+      buffer: fixture.buffer,
+      scope: fixture.scope
+    });
+    const changed = await mutateWorkbook(fixture.buffer, (workbook) => {
+      const sheet = matchWorksheet(workbook, fixture.matchIds[0]);
+      const provenance = JSON.parse(String(sheet.getCell("AB10").value)) as
+        Record<string, unknown>;
+      sheet.getCell("AB10").value = JSON.stringify({
+        ...provenance,
+        phase: "overtime",
+        overtimeRound: 99
+      });
+    });
+    const parsed = await parser.parse({ buffer: changed, scope: fixture.scope });
+    const preview = createWorkbookReconciliationPreview({
+      parsed,
+      scope: fixture.scope,
+      trustedBaselineScorecards: trusted.scorecards
+    });
+    const observation = preview.observations.find((item) =>
+      item.matchId === fixture.matchIds[0]
+    );
+
+    expect(observation?.decision).toBe("invalid");
+    expect(observation?.issues.map((issue) => issue.code))
+      .toContain("SCORECARD_CANONICAL_METADATA_TAMPERED");
+  });
+
+  it("rejects a sparse dynamic bound before expanding unmaterialized rows", async () => {
+    const fixture = await createSanitizedWorkbookFixture();
+    const oversized = await mutateWorkbook(fixture.buffer, (workbook) => {
+      matchWorksheet(workbook, fixture.matchIds[0]).getCell("W18").value = 1_000_000;
+    });
+    const parsed = await parser.parse({ buffer: oversized, scope: fixture.scope });
+    const sheet = parsed.scorecards.find((item) =>
+      item.matchId === fixture.matchIds[0]
+    );
+    expect(sheet?.issues.map((issue) => issue.code))
+      .toContain("SCORECARD_ROW_BOUND_UNMATERIALIZED");
+    expect(sheet?.rows).toHaveLength(160);
+  });
+
+  it("keeps a trusted v1 artifact on the legacy 10-89 parser path", async () => {
+    const fixture = await createSanitizedWorkbookFixture();
+    const legacyManifest = fixture.scope.manifest.map((entry) => {
+      if (entry.sheetKind === "blank") {
+        return {
+          ...entry,
+          baselineFingerprint: canonicalSha256({
+            workbookSchemaVersion: 1,
+            scorecardLayoutVersion: 1,
+            tournamentId: fixture.scope.tournamentId,
+            matchId: null,
+            stage: null,
+            podId: null,
+            bracketMatchId: null,
+            status: "SCHEDULED",
+            sides: []
+          })
+        };
+      }
+      const match = fixture.scope.matches.find((candidate) =>
+        candidate.matchId === entry.matchId
+      );
+      if (match === undefined) throw new Error("Legacy fixture match is missing.");
+      return {
+        ...entry,
+        baselineFingerprint: createSemanticSheetFingerprint({
+          workbookSchemaVersion: 1,
+          scorecardLayoutVersion: 1,
+          tournamentId: fixture.scope.tournamentId,
+          matchId: match.matchId,
+          stage: match.stage,
+          podId: match.podId,
+          bracketMatchId: match.bracketMatchId,
+          teamIds: match.teamIds,
+          participants: match.participants,
+          status: "SCHEDULED",
+          rows: []
+        })
+      };
+    });
+    const legacyFingerprintBySheet = new Map(
+      legacyManifest.map((entry) => [entry.sheetId, entry.baselineFingerprint])
+    );
+    const buffer = await mutateWorkbook(fixture.buffer, (workbook) => {
+      const metadata = workbook.getWorksheet("__Ruski Metadata");
+      if (metadata === undefined) throw new Error("Legacy metadata is missing.");
+      metadata.getCell("B2").value = 1;
+      metadata.getCell("B3").value = 1;
+      for (let row = 12; row <= metadata.rowCount; row += 1) {
+        const fingerprint = legacyFingerprintBySheet.get(
+          String(metadata.getCell(`A${row}`).value)
+        );
+        if (fingerprint !== undefined) metadata.getCell(`J${row}`).value = fingerprint;
+      }
+      workbook.worksheets.forEach((sheet) => {
+        if (sheet.name === "Control" || sheet.name === "__Ruski Metadata") return;
+        sheet.getCell("W2").value = 1;
+        sheet.getCell("W3").value = 1;
+        for (const address of ["V18", "W18", "V37", "W37"]) {
+          sheet.getCell(address).value = null;
+        }
+        for (let row = 10; row <= 89; row += 1) {
+          sheet.getCell(`AB${row}`).value = null;
+          sheet.getCell(`AC${row}`).value = null;
+        }
+      });
+    });
+    const scope = { ...fixture.scope, manifest: legacyManifest };
+    const parsed = await parser.parse({ buffer, scope });
+    const preview = createWorkbookReconciliationPreview({ parsed, scope });
+
+    expect(parsed.control).toMatchObject({
+      workbookSchemaVersion: 1,
+      scorecardLayoutVersion: 1
+    });
+    expect(parsed.scorecards.every((sheet) => sheet.scorecardEndRow === 89))
+      .toBe(true);
+    expect(preview.observations.every((item) => item.decision === "unchanged"))
+      .toBe(true);
+  });
+
+  it("allows an untouched stale download but rejects an edited stale scorecard", async () => {
+    const fixture = await createSanitizedWorkbookFixture();
+    const scope = {
+      ...fixture.scope,
+      matches: fixture.scope.matches.map((match, index) => index === 0
+        ? { ...match, matchRowVersion: 2, generatedMatchRowVersion: 1 }
+        : match)
+    };
+    const unchangedParsed = await parser.parse({ buffer: fixture.buffer, scope });
+    const unchanged = createWorkbookReconciliationPreview({
+      parsed: unchangedParsed,
+      scope
+    });
+    expect(unchanged.observations.find((item) =>
+      item.matchId === fixture.matchIds[0]
+    )?.decision).toBe("unchanged");
+
+    const editedBuffer = await mutateWorkbook(fixture.buffer, (workbook) => {
+      const sheet = matchWorksheet(workbook, fixture.matchIds[0]);
+      sheet.getCell("B2").value = "LIVE GAME";
+      sheet.getCell("D10").value = "X";
+    });
+    const editedParsed = await parser.parse({ buffer: editedBuffer, scope });
+    const edited = createWorkbookReconciliationPreview({
+      parsed: editedParsed,
+      scope
+    });
+    const observation = edited.observations.find((item) =>
+      item.matchId === fixture.matchIds[0]
+    );
+    expect(observation?.decision).toBe("invalid");
+    expect(observation?.issues.map((issue) => issue.code))
+      .toContain("EDITED_STALE_SCORECARD");
+
+    const initialScope = {
+      ...fixture.scope,
+      matches: fixture.scope.matches.map((match, index) => index === 0
+        ? { ...match, generatedMatchRowVersion: 1 }
+        : match)
+    };
+    const firstPreview = createWorkbookReconciliationPreview({
+      parsed: await parser.parse({ buffer: editedBuffer, scope: initialScope }),
+      scope: initialScope
+    });
+    const applied = firstPreview.observations.find((item) =>
+      item.matchId === fixture.matchIds[0]
+    );
+    if (applied?.fingerprint === undefined || applied.candidate === undefined) {
+      throw new Error("Edited fixture did not produce an applicable candidate.");
+    }
+    const reappliedScope = {
+      ...scope,
+      matches: scope.matches.map((match, index) => index === 0
+        ? {
+          ...match,
+          canonicalStatus: "in_progress" as const,
+          sourceState: {
+            fingerprint: applied.fingerprint!,
+            candidateId: applied.candidate!.id,
+            sourceRevisionNumber: 1,
+            proposedStatus: "in_progress" as const,
+            participantDigest: applied.candidate!.participantDigest,
+            rowVersion: 1
+          }
+        }
+        : match)
+    };
+    const repeated = createWorkbookReconciliationPreview({
+      parsed: await parser.parse({ buffer: editedBuffer, scope: reappliedScope }),
+      scope: reappliedScope
+    });
+    expect(repeated.observations.find((item) =>
+      item.matchId === fixture.matchIds[0]
+    )?.decision).toBe("unchanged");
   });
 
   it("proposes only semantic live changes across rename, reorder, style, and re-save churn", async () => {
@@ -337,7 +573,7 @@ function copyWorksheet(
 ) {
   const copy = workbook.addWorksheet(name);
   for (let row = 1; row <= 89; row += 1) {
-    for (let column = 1; column <= 27; column += 1) {
+    for (let column = 1; column <= 29; column += 1) {
       copy.getCell(row, column).value = source.getCell(row, column).value;
     }
   }

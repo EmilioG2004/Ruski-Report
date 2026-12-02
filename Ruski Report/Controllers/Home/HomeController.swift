@@ -16,6 +16,8 @@ final class HomeController: ObservableObject {
     private let mode: Mode
     private var cachedTournaments: [TournamentPreview.ID: TournamentPreview]
     private var loadGeneration = 0
+    private var canonicalRefreshCoordinator = CanonicalHomeRefreshCoordinator()
+    private var canonicalRefreshTask: Task<Void, Never>?
 
     private enum Mode {
         case legacy
@@ -61,10 +63,7 @@ final class HomeController: ObservableObject {
                 }
                 await loadLegacy(showLoading: false, showFailure: false)
             case .canonical:
-                guard shouldRefreshCanonicalHome(for: update) else {
-                    continue
-                }
-                await loadCanonical(showLoading: false, showFailure: false)
+                enqueueCanonicalRefresh(for: update)
             }
         }
     }
@@ -77,7 +76,16 @@ final class HomeController: ObservableObject {
         case .legacy:
             await loadLegacy(showLoading: showLoading, showFailure: showFailure)
         case .canonical:
-            await loadCanonical(showLoading: showLoading, showFailure: showFailure)
+            canonicalRefreshTask?.cancel()
+            canonicalRefreshTask = nil
+            canonicalRefreshCoordinator = CanonicalHomeRefreshCoordinator()
+            let screen = await loadCanonical(
+                showLoading: showLoading,
+                showFailure: showFailure
+            )
+            if let screen {
+                canonicalRefreshCoordinator.reset(to: screen)
+            }
         }
     }
 
@@ -123,7 +131,7 @@ final class HomeController: ObservableObject {
     private func loadCanonical(
         showLoading: Bool,
         showFailure: Bool
-    ) async {
+    ) async -> PublicHomeScreen? {
         let generation = beginLoad(showLoading: showLoading)
 
         do {
@@ -155,17 +163,17 @@ final class HomeController: ObservableObject {
             }
 
             guard generation == loadGeneration else {
-                return
+                return nil
             }
-            state = .canonicalLoaded(
-                PublicHomeScreen(
-                    tournaments: summaries,
-                    detailsByTournamentId: details
-                )
+            let screen = PublicHomeScreen(
+                tournaments: summaries,
+                detailsByTournamentId: details
             )
+            state = .canonicalLoaded(screen)
+            return screen
         } catch {
             guard generation == loadGeneration else {
-                return
+                return nil
             }
             logger.log(
                 .warning,
@@ -180,6 +188,7 @@ final class HomeController: ObservableObject {
                     )
                 )
             }
+            return nil
         }
     }
 
@@ -213,21 +222,102 @@ final class HomeController: ObservableObject {
         return loadGeneration
     }
 
-    private func shouldRefreshCanonicalHome(for update: RealtimeUpdate) -> Bool {
-        if update.type == .connectionReady {
-            return true
+    private func enqueueCanonicalRefresh(for update: RealtimeUpdate) {
+        canonicalRefreshCoordinator.enqueue(update)
+        startCanonicalRefreshWorkerIfNeeded()
+    }
+
+    private func startCanonicalRefreshWorkerIfNeeded() {
+        guard canonicalRefreshTask == nil,
+              canonicalRefreshCoordinator.hasPendingWork else {
+            return
         }
-        guard update.type == .tournamentUpdated || update.type == .matchUpdated else {
-            return false
+        canonicalRefreshTask = Task { [weak self] in
+            await self?.drainCanonicalRefreshes()
         }
-        guard let projectionVersion = update.projectionVersion else {
-            return true
+    }
+
+    private func drainCanonicalRefreshes() async {
+        while !Task.isCancelled,
+              let work = canonicalRefreshCoordinator.nextWork() {
+            switch work {
+            case .rediscover:
+                let screen = await loadCanonical(
+                    showLoading: false,
+                    showFailure: false
+                )
+                canonicalRefreshCoordinator.completeRediscovery(with: screen)
+            case .tournament(let tournamentId, let projectionVersion):
+                let completion = await refreshCanonicalTournament(
+                    id: tournamentId,
+                    projectionVersion: projectionVersion,
+                    work: work
+                )
+                canonicalRefreshCoordinator.completeTargeted(
+                    work,
+                    completion: completion
+                )
+            }
         }
-        guard case .canonicalLoaded(let screen) = state,
-              let tournamentId = update.tournamentId,
-              let current = screen.tournaments.first(where: { $0.id == tournamentId }) else {
-            return true
+        canonicalRefreshTask = nil
+        startCanonicalRefreshWorkerIfNeeded()
+    }
+
+    private func refreshCanonicalTournament(
+        id tournamentId: String,
+        projectionVersion: Int64,
+        work: CanonicalHomeRefreshCoordinator.Work
+    ) async -> CanonicalHomeRefreshCoordinator.TargetedCompletion {
+        let generation = beginLoad(showLoading: false)
+        do {
+            let detail = try await tournaments.tournament(
+                id: tournamentId,
+                projectionVersion: projectionVersion
+            )
+            guard detail.id == tournamentId,
+                  detail.projection.tournamentId == tournamentId,
+                  detail.projection.version == projectionVersion else {
+                throw PublicContractValidationError.incoherent(
+                    "Targeted home detail did not match its requested projection."
+                )
+            }
+            guard generation == loadGeneration,
+                  canonicalRefreshCoordinator.canApply(work) else {
+                return .superseded
+            }
+            guard case .canonicalLoaded(let current) = state,
+                  let index = current.tournaments.firstIndex(where: {
+                      $0.id == tournamentId
+                  }) else {
+                return .failed
+            }
+            var summaries = current.tournaments
+            summaries[index] = detail.summary
+            var details = current.detailsByTournamentId
+            details[tournamentId] = detail
+            state = .canonicalLoaded(
+                PublicHomeScreen(
+                    tournaments: summaries,
+                    detailsByTournamentId: details
+                )
+            )
+            return .applied
+        } catch is CancellationError {
+            return .superseded
+        } catch {
+            guard generation == loadGeneration else {
+                return .superseded
+            }
+            logger.log(
+                .warning,
+                "Unable to refresh a canonical home tournament",
+                metadata: [
+                    "error": String(describing: error),
+                    "tournamentId": tournamentId,
+                    "projectionVersion": String(projectionVersion)
+                ]
+            )
+            return .failed
         }
-        return projectionVersion > current.projection.version
     }
 }

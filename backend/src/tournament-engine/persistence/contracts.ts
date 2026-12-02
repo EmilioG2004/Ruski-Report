@@ -18,7 +18,7 @@ import {
 export type EngineMetadata = Record<string, unknown>;
 
 export interface EngineAuditActor {
-  kind: "administrator" | "system" | "legacy_backfill";
+  kind: "administrator" | "scorekeeper" | "system" | "legacy_backfill";
   id?: string;
 }
 

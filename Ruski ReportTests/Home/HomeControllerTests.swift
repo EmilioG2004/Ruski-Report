@@ -248,7 +248,7 @@ struct HomeControllerTests {
         #expect(screen.tournaments.first?.projection.version == 8)
     }
 
-    @Test func canonicalHomeRealtimeIgnoresOldVersionsAndRefreshesNewOrAbsentVersions() async {
+    @Test func canonicalHomeRealtimeTargetsNextVersionAndRediscoversWhenRequired() async {
         let version7 = controllerTournamentSummary(version: 7)
         let version8 = controllerTournamentSummary(version: 8)
         let version9 = controllerTournamentSummary(version: 9)
@@ -261,7 +261,6 @@ struct HomeControllerTests {
         let tournaments = CanonicalControllerTournamentRepository(
             discoveryResults: [
                 .success([version7]),
-                .success([version8]),
                 .success([version9]),
                 .success([version9])
             ],
@@ -290,22 +289,310 @@ struct HomeControllerTests {
         try? await Task.sleep(nanoseconds: 20_000_000)
         #expect(tournaments.discoveryRequestCount == 1)
 
-        realtime.send(canonicalRealtimeUpdate(projectionVersion: 8))
-        await waitUntil { tournaments.discoveryRequestCount == 2 }
+        realtime.send(canonicalRealtimeUpdate(
+            projectionVersion: 8,
+            metadata: ["membershipMayHaveChanged": .bool(false)]
+        ))
+        await waitUntil {
+            guard case .canonicalLoaded(let screen) = controller.state else {
+                return false
+            }
+            return screen.tournaments.first?.projection.version == 8
+        }
+        #expect(tournaments.discoveryRequestCount == 1)
+        #expect(tournaments.detailRequests.last == requests[1])
+
         realtime.send(canonicalRealtimeUpdate(projectionVersion: nil))
-        await waitUntil { tournaments.discoveryRequestCount == 3 }
+        await waitUntil { tournaments.discoveryRequestCount == 2 }
         realtime.send(canonicalRealtimeUpdate(
             type: .connectionReady,
             tournamentId: "",
             projectionVersion: nil
         ))
-        await waitUntil { tournaments.discoveryRequestCount == 4 }
+        await waitUntil { tournaments.discoveryRequestCount == 3 }
 
         guard case .canonicalLoaded(let screen) = controller.state else {
             Issue.record("Expected canonical home state.")
             return
         }
         #expect(screen.tournaments.first?.projection.version == 9)
+    }
+
+    @Test func canonicalHomeRefreshesOnlyTheAffectedTournament() async {
+        let first7 = controllerTournamentSummary(version: 7)
+        let first8 = controllerTournamentSummary(version: 8)
+        let second = controllerTournamentSummary(
+            id: "tournament-evening",
+            version: 3,
+            name: "Evening Tournament"
+        )
+        let first7Request = CanonicalControllerTournamentRepository.DetailRequest(
+            tournamentId: first7.id,
+            projectionVersion: 7
+        )
+        let first8Request = CanonicalControllerTournamentRepository.DetailRequest(
+            tournamentId: first8.id,
+            projectionVersion: 8
+        )
+        let secondRequest = CanonicalControllerTournamentRepository.DetailRequest(
+            tournamentId: second.id,
+            projectionVersion: 3
+        )
+        let tournaments = CanonicalControllerTournamentRepository(
+            discoveryResults: [.success([first7, second])],
+            detailResults: [
+                first7Request: .success(controllerTournamentDetail(summary: first7)),
+                first8Request: .success(controllerTournamentDetail(summary: first8)),
+                secondRequest: .success(controllerTournamentDetail(summary: second))
+            ]
+        )
+        let realtime = StubRealtimeUpdateRepository()
+        let controller = HomeController(
+            tournaments: tournaments,
+            realtime: realtime,
+            logger: NoopAppLogger()
+        )
+        await controller.loadActiveTournament()
+        let observation = Task { await controller.observeRealtimeUpdates() }
+        defer {
+            observation.cancel()
+            realtime.finish()
+        }
+        await waitUntil { realtime.subscriptions == [.all] }
+
+        realtime.send(canonicalRealtimeUpdate(
+            type: .matchUpdated,
+            matchId: "another-match-in-the-tournament",
+            projectionVersion: 8
+        ))
+        await waitUntil {
+            guard case .canonicalLoaded(let screen) = controller.state else {
+                return false
+            }
+            return screen.detail(for: first7.id)?.projection.version == 8
+        }
+
+        guard case .canonicalLoaded(let screen) = controller.state else {
+            Issue.record("Expected canonical home state.")
+            return
+        }
+        #expect(tournaments.discoveryRequestCount == 1)
+        #expect(tournaments.detailRequests == [
+            first7Request, secondRequest, first8Request
+        ])
+        #expect(screen.detail(for: second.id)?.projection.version == 3)
+    }
+
+    @Test func canonicalHomeCoalescesBurstsWithoutApplyingOlderCompletion() async {
+        let version7 = controllerTournamentSummary(version: 7)
+        let version8 = controllerTournamentSummary(version: 8, name: "Version 8")
+        let version9 = controllerTournamentSummary(version: 9, name: "Version 9")
+        let version10 = controllerTournamentSummary(version: 10, name: "Version 10")
+        let requests = [version7, version8, version9, version10].map {
+            CanonicalControllerTournamentRepository.DetailRequest(
+                tournamentId: $0.id,
+                projectionVersion: $0.projection.version
+            )
+        }
+        let tournaments = CanonicalControllerTournamentRepository(
+            discoveryResults: [.success([version7])],
+            detailResults: Dictionary(
+                uniqueKeysWithValues: zip(
+                    requests,
+                    [version7, version8, version9, version10]
+                ).map {
+                    ($0.0, .success(controllerTournamentDetail(summary: $0.1)))
+                }
+            ),
+            detailDelays: [requests[1]: 100_000_000]
+        )
+        let realtime = StubRealtimeUpdateRepository()
+        let controller = HomeController(
+            tournaments: tournaments,
+            realtime: realtime,
+            logger: NoopAppLogger()
+        )
+        await controller.loadActiveTournament()
+        let observation = Task { await controller.observeRealtimeUpdates() }
+        defer {
+            observation.cancel()
+            realtime.finish()
+        }
+        await waitUntil { realtime.subscriptions == [.all] }
+
+        realtime.send(canonicalRealtimeUpdate(
+            type: .matchUpdated,
+            matchId: "match-live",
+            projectionVersion: 8
+        ))
+        await waitUntil { tournaments.detailRequests.contains(requests[1]) }
+        realtime.send(canonicalRealtimeUpdate(
+            type: .matchUpdated,
+            matchId: "match-live",
+            projectionVersion: 9
+        ))
+        realtime.send(canonicalRealtimeUpdate(
+            type: .matchUpdated,
+            matchId: "match-live",
+            projectionVersion: 10
+        ))
+        await waitUntil {
+            guard case .canonicalLoaded(let screen) = controller.state else {
+                return false
+            }
+            return screen.tournaments.first?.projection.version == 10
+        }
+
+        #expect(tournaments.discoveryRequestCount == 1)
+        #expect(tournaments.detailRequests == [requests[0], requests[1], requests[3]])
+        guard case .canonicalLoaded(let screen) = controller.state else {
+            Issue.record("Expected canonical home state.")
+            return
+        }
+        #expect(screen.tournaments.first?.name == "Version 10")
+    }
+
+    @Test func canonicalHomeRediscoversAfterAProjectionGap() async {
+        let version7 = controllerTournamentSummary(version: 7)
+        let version9 = controllerTournamentSummary(version: 9)
+        let requests = [version7, version9].map {
+            CanonicalControllerTournamentRepository.DetailRequest(
+                tournamentId: $0.id,
+                projectionVersion: $0.projection.version
+            )
+        }
+        let tournaments = CanonicalControllerTournamentRepository(
+            discoveryResults: [.success([version7]), .success([version9])],
+            detailResults: [
+                requests[0]: .success(controllerTournamentDetail(summary: version7)),
+                requests[1]: .success(controllerTournamentDetail(summary: version9))
+            ]
+        )
+        let realtime = StubRealtimeUpdateRepository()
+        let controller = HomeController(
+            tournaments: tournaments,
+            realtime: realtime,
+            logger: NoopAppLogger()
+        )
+        await controller.loadActiveTournament()
+        let observation = Task { await controller.observeRealtimeUpdates() }
+        defer {
+            observation.cancel()
+            realtime.finish()
+        }
+        await waitUntil { realtime.subscriptions == [.all] }
+
+        realtime.send(canonicalRealtimeUpdate(
+            type: .matchUpdated,
+            matchId: "match-live",
+            projectionVersion: 9
+        ))
+        await waitUntil { tournaments.discoveryRequestCount == 2 }
+
+        guard case .canonicalLoaded(let screen) = controller.state else {
+            Issue.record("Expected canonical home state.")
+            return
+        }
+        #expect(screen.tournaments.first?.projection.version == 9)
+    }
+
+    @Test func canonicalHomeRediscoversWhenMembershipMayHaveChanged() async {
+        let summary = controllerTournamentSummary(version: 7)
+        let request = CanonicalControllerTournamentRepository.DetailRequest(
+            tournamentId: summary.id,
+            projectionVersion: 7
+        )
+        let tournaments = CanonicalControllerTournamentRepository(
+            discoveryResults: [.success([summary]), .success([])],
+            detailResults: [
+                request: .success(controllerTournamentDetail(summary: summary))
+            ]
+        )
+        let realtime = StubRealtimeUpdateRepository()
+        let controller = HomeController(
+            tournaments: tournaments,
+            realtime: realtime,
+            logger: NoopAppLogger()
+        )
+        await controller.loadActiveTournament()
+        let observation = Task { await controller.observeRealtimeUpdates() }
+        defer {
+            observation.cancel()
+            realtime.finish()
+        }
+        await waitUntil { realtime.subscriptions == [.all] }
+
+        realtime.send(canonicalRealtimeUpdate(
+            projectionVersion: 8,
+            metadata: ["membershipMayHaveChanged": .bool(true)]
+        ))
+        await waitUntil {
+            guard case .canonicalLoaded(let screen) = controller.state else {
+                return false
+            }
+            return screen.tournaments.isEmpty
+        }
+
+        #expect(tournaments.discoveryRequestCount == 2)
+    }
+
+    @Test func canonicalHomeTargetedFailurePreservesStateAndCanRetry() async {
+        let version7 = controllerTournamentSummary(version: 7)
+        let version8 = controllerTournamentSummary(version: 8)
+        let version7Request = CanonicalControllerTournamentRepository.DetailRequest(
+            tournamentId: version7.id,
+            projectionVersion: 7
+        )
+        let version8Request = CanonicalControllerTournamentRepository.DetailRequest(
+            tournamentId: version8.id,
+            projectionVersion: 8
+        )
+        let tournaments = CanonicalControllerTournamentRepository(
+            discoveryResults: [.success([version7])],
+            detailResults: [
+                version7Request: .success(controllerTournamentDetail(summary: version7)),
+                version8Request: .failure(
+                    AppError.networkUnavailable("Targeted refresh failed.")
+                )
+            ]
+        )
+        let realtime = StubRealtimeUpdateRepository()
+        let controller = HomeController(
+            tournaments: tournaments,
+            realtime: realtime,
+            logger: NoopAppLogger()
+        )
+        await controller.loadActiveTournament()
+        let expected = controller.state
+        let observation = Task { await controller.observeRealtimeUpdates() }
+        defer {
+            observation.cancel()
+            realtime.finish()
+        }
+        await waitUntil { realtime.subscriptions == [.all] }
+        let update = canonicalRealtimeUpdate(
+            type: .matchUpdated,
+            matchId: "match-live",
+            projectionVersion: 8
+        )
+
+        realtime.send(update)
+        await waitUntil { tournaments.detailRequests.count == 2 }
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        #expect(controller.state == expected)
+
+        tournaments.detailResults[version8Request] = .success(
+            controllerTournamentDetail(summary: version8)
+        )
+        realtime.send(update)
+        await waitUntil {
+            guard case .canonicalLoaded(let screen) = controller.state else {
+                return false
+            }
+            return screen.tournaments.first?.projection.version == 8
+        }
+
+        #expect(tournaments.discoveryRequestCount == 1)
     }
 
     @Test func canonicalHomeSilentRefreshFailurePreservesPriorCoherentState() async {

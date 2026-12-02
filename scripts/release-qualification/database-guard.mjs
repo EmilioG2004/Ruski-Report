@@ -24,7 +24,21 @@ export function requireDisposableDatabasePair(environment = process.env) {
   return Object.fromEntries(urls.map(([name, url]) => [name, url.href]));
 }
 
-function readPostgresUrl(value, name) {
+/**
+ * The live-scoring soak is intentionally narrower than the historical local
+ * suite: it accepts one explicit TCP loopback database and no URL overrides.
+ */
+export function requireDisposableLoopbackDatabase(
+  environment = process.env,
+  name = "TEST_DATABASE_URL"
+) {
+  return readPostgresUrl(environment[name], name, {
+    loopbackOnly: true,
+    rejectSearchParameters: true
+  }).href;
+}
+
+function readPostgresUrl(value, name, options = {}) {
   if (typeof value !== "string" || value.trim().length === 0) {
     throw new Error(`${name} is required for local release qualification.`);
   }
@@ -38,6 +52,15 @@ function readPostgresUrl(value, name) {
   if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") {
     throw new Error(`${name} must use the postgres or postgresql scheme.`);
   }
+  if (options.rejectSearchParameters && url.searchParams.size > 0) {
+    throw new Error(`${name} must not use PostgreSQL URL query overrides.`);
+  }
+  if (
+    options.loopbackOnly &&
+    normalizedHost(url.hostname) !== "loopback"
+  ) {
+    throw new Error(`${name} must target a TCP loopback PostgreSQL server.`);
+  }
   if (!isLocalPostgresEndpoint(url)) {
     throw new Error(`${name} must target a local disposable PostgreSQL server.`);
   }
@@ -48,8 +71,10 @@ function readPostgresUrl(value, name) {
   if (["postgres", "template0", "template1"].includes(databaseName)) {
     throw new Error(`${name} must not target a PostgreSQL system database.`);
   }
-  if (!/(^|[_-])(test|testing|migration|rehearsal|qualification)([_-]|$)/iu
-    .test(databaseName)) {
+  const disposableMarker = options.loopbackOnly
+    ? /(^|[_-])(test|testing|migration|rehearsal|qualification|soak)([_-]|$)/iu
+    : /(^|[_-])(test|testing|migration|rehearsal|qualification)([_-]|$)/iu;
+  if (!disposableMarker.test(databaseName)) {
     throw new Error(
       `${name} database name must explicitly identify disposable test data.`
     );

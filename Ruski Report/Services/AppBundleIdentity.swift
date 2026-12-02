@@ -17,4 +17,8 @@ nonisolated enum AppBundleIdentity {
     static var sessionCredentialService: String {
         "\(identifier).account-session"
     }
+
+    static var scoringSessionCredentialService: String {
+        "\(identifier).scoring-session"
+    }
 }

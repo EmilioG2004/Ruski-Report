@@ -12,6 +12,7 @@ import {
   UseGuards
 } from "@nestjs/common";
 
+import { loadLiveScoringConfig } from "../../config/live-scoring.config";
 import { AppError } from "../../errors";
 import { isStableUuid } from "../../tournament-engine/domain";
 import {
@@ -62,6 +63,8 @@ import {
 @UseGuards(AdministratorSessionGuard)
 @UseFilters(AdministratorWebExceptionFilter)
 export class AdminWebTournamentsController {
+  private readonly scoringEnabled = loadLiveScoringConfig().enabled;
+
   constructor(
     private readonly tournaments: AdminTournamentSetupService,
     @Inject(ADMIN_AUTH_CONFIG)
@@ -81,7 +84,8 @@ export class AdminWebTournamentsController {
       principal,
       csrfToken: this.csrfToken(request),
       tournaments: await this.tournaments.list(),
-      published: published === "1"
+      published: published === "1",
+      scoringEnabled: this.scoringEnabled
     }));
   }
 

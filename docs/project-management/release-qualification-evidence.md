@@ -253,3 +253,24 @@ substitution is accepted for the v1 qualification closeout. The subsequent
 physical TestFlight smoke and final production gate passed; the owner accepted
 the residual risk of submitting before Apple populated extended TestFlight
 metrics, as recorded in issue 47.
+
+## 2026-11-29 · Native live scoring
+
+Local evidence for `codex/native-live-scoring`, based on the `v1.0.0` release.
+These checks ran before the implementation was committed. The release
+decision is tracked in [issue #65](https://github.com/EmilioG2004/Ruski-Report/issues/65).
+
+| Gate | Result | Evidence |
+| --- | --- | --- |
+| Backend checks | Pass | TypeScript lint and build, 665 unit tests, 113 PostgreSQL integration tests, and all 64 qualification-tool tests. The opt-in benchmark and soak run separately. |
+| Production dependency audit | Pass | The targeted lockfile update cleared the production audit. [body-parser advisory](https://github.com/advisories/GHSA-27r3-jxmh-p828), [Multer advisory](https://github.com/advisories/GHSA-q7qp-rjg7-q26m), [qs advisory](https://github.com/advisories/GHSA-6pq8-jhm2-2vcw) |
+| Native scoring and workbook compatibility | Pass | Two live matches retained coherent pinned projections, including across rollback. An 82-shot-row native scorecard with two overtimes survived exact reimport, handoff, edited import, and a mixed-origin re-export. Existing workbook and protected legacy fixtures passed. |
+| Local restore rehearsal | Pass | A disposable schema 13 backup restored cleanly. Migrations 14–16 applied and the second pass applied zero migrations. Restoring schema 13 again reproduced the legacy source, tournament, snapshot, match identity, match, and comment row digests. |
+| iOS scoring simulators | Pass | Four end-to-end preview-backed UI tests passed on each of iPhone 17e and iPhone 17 Pro Max. Coverage included isolated sign-in, resume and sign-out, all scoring markers, repeated overtime, Undo, Finalize, and accessibility text. Targeted follow-ups verified the persistent mode title on both devices in the final UI. The unsigned Release archive validation passed. |
+| Local live-scoring soak | Pass on native ARM64 Node | Three runs of eight concurrent scorecards each accepted 390 commands, replayed two receipts, and committed 390 projections with no unexpected failures. The long game had 192 events. Command p95 was 100–121 ms and p99 was 208–295 ms. PostgreSQL reads showed committed projections within 1.64–1.83 ms at p95. Exact-version reads, replay, rollback, lease recovery, and checkpoint coherence passed. Peak Node RSS was 603–606 MiB and measured relations grew from 1 to 1,559 logical rows. Translated x64 Node runs had mixed p99 results. |
+| Pi-class performance and durable storage | Blocked | An isolated Pi-class target and its SSD-backed PostgreSQL configuration require verification. The local visibility measurement ends at the public read repository. The hardware run must also measure client visibility. |
+| Physical iPhone scoring | Blocked | The registered device was disconnected during local qualification. |
+
+Release qualification requires a clean commit, hardware and durable storage
+checks, and physical iPhone evidence. The release configuration defaults to
+`LIVE_SCORING_ENABLED=false`.

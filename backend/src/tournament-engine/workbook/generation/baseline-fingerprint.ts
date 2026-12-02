@@ -78,9 +78,13 @@ function createScorecardBaseline(
           playerId: row.playerId,
           rosterMembershipId: row.rosterMembershipId,
           rosterSlot: row.rosterSlot,
-          markers: row.markers
+          markers: row.markers,
+          ...(row.provenance === undefined ? {} : {
+            provenance: row.provenance
+          })
         }))
-    }))
+    })),
+    phaseTransitions: source?.phaseTransitions ?? []
   };
 }
 

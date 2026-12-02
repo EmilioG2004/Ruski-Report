@@ -24,6 +24,17 @@ import {
 import { CanonicalRevisionStatisticRefreshResult } from "./canonical-scoring-contracts";
 
 export type ProgressionAdministratorId = string;
+export type ProgressionScorekeeperId = string;
+
+export type ProgressionResolutionActor =
+  | {
+      readonly administratorId: ProgressionAdministratorId;
+      readonly scorekeeperId?: never;
+    }
+  | {
+      readonly administratorId?: never;
+      readonly scorekeeperId: ProgressionScorekeeperId;
+    };
 
 export interface ProgressionConfirmation {
   readonly confirmationDigest: string;
@@ -266,6 +277,12 @@ export interface ResolveBracketMatchInput extends ProgressionConfirmation {
   readonly matchStatus: "final" | "forfeited" | "bye";
 }
 
+/** Internal canonical-result path; public administrator commands keep the admin-only input. */
+export type ResolveBracketMatchInTransactionInput = Omit<
+  ResolveBracketMatchInput,
+  "administratorId"
+> & ProgressionResolutionActor;
+
 export interface ResolveBracketMatchResult {
   readonly tournamentId: TournamentId;
   readonly bracketMatchId: BracketMatchId;
@@ -354,14 +371,28 @@ export interface ReplaceStartedDependentsForActiveCorrectionResult {
   readonly tournamentRowVersion: number;
 }
 
-export interface RefreshProgressionAfterRevisionInput {
+interface RefreshProgressionAfterRevisionBase {
   readonly tournamentId: TournamentId;
   readonly matchId: MatchId;
   readonly revisionId: MatchRevisionId;
   readonly confirmationDigest: string;
-  readonly actorId: ProgressionAdministratorId;
   readonly occurredAt: string;
 }
+
+export type RefreshProgressionAfterRevisionInput =
+  RefreshProgressionAfterRevisionBase & (
+    | {
+        readonly actor:
+          | { readonly kind: "administrator"; readonly id: ProgressionAdministratorId }
+          | { readonly kind: "scorekeeper"; readonly id: ProgressionScorekeeperId };
+        readonly actorId?: never;
+      }
+    | {
+        /** Compatibility for existing administrator-only workbook correction paths. */
+        readonly actor?: never;
+        readonly actorId: ProgressionAdministratorId;
+      }
+  );
 
 export interface RefreshProgressionAfterRevisionResult {
   readonly stage: "pod_play" | "playoffs";

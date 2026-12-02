@@ -29,6 +29,7 @@ import {
   PostgresMatchWriterRepository
 } from "../../persistence/postgres-match-writer.repository";
 import { PostgresMatchRevisionRepository } from "../../persistence/postgres-match-revision.repository";
+import type { MatchRevisionEventInput } from "../../persistence/contracts";
 import { TournamentEngineTransactionManager } from "../../persistence/engine-transaction.manager";
 import {
   CanonicalProjectionActivationResult,
@@ -44,7 +45,10 @@ import {
   materializeWorkbookCandidate,
   RUSKI_CANONICAL_SCORING_RULES_VERSION
 } from "../../scoring";
-import type { CanonicalWorkbookSourceRow } from "../generation";
+import {
+  CanonicalWorkbookSourceRow,
+  projectCanonicalEventsToScorecard
+} from "../generation";
 import {
   AssertGeneratedWorkbookSheetsInput,
   ConfirmWorkbookImportInput,
@@ -144,6 +148,38 @@ interface GenerationMatchRow {
   bracket_match_id: string | null;
   bracket_round_number: number | null;
   sequence_in_round: string | number | null;
+}
+
+interface GenerationLiveSessionRow {
+  session_id: string;
+  match_id: string;
+  status: "open" | "handed_off";
+  current_version: string | number;
+  current_state: unknown;
+}
+
+interface GenerationLiveEventRow {
+  session_id: string;
+  canonical_event: MatchRevisionEventInput;
+}
+
+interface RevisionEventRow {
+  revision_id: string;
+  id: string;
+  sequence: number;
+  event_type: MatchRevisionEventInput["type"];
+  team_id: string | null;
+  player_id: string | null;
+  occurred_at: Date | string | null;
+  source_reference: string | null;
+  metadata: Record<string, unknown>;
+  outcome: "make" | "miss" | null;
+  cup_delta: number | null;
+  phase: string | null;
+  turn_number: number | null;
+  team_turn_order: number | null;
+  shot_in_team_turn: number | null;
+  classification: "guy" | "di" | "tri" | "splash_out" | null;
 }
 
 interface GeneratedWorkbookRow {
@@ -540,6 +576,7 @@ export class PostgresWorkbookReconciliationRepository {
     }
     let activeRevisionTeamRows: RevisionTeamRow[] = [];
     let activeRevisionPlayerRows: RevisionPlayerRow[] = [];
+    let activeRevisionEventRows: RevisionEventRow[] = [];
     if (activeRevisionIds.length > 0) {
       activeRevisionTeamRows = (await executor.query<RevisionTeamRow>(`
         SELECT revision_id::text, side_number, team_id::text,
@@ -556,7 +593,53 @@ export class PostgresWorkbookReconciliationRepository {
         WHERE revision_id = ANY($1::uuid[])
         ORDER BY revision_id, side_number, roster_slot
       `, [activeRevisionIds])).rows;
+      activeRevisionEventRows = (await executor.query<RevisionEventRow>(`
+        SELECT event.revision_id::text, event.id::text, event.sequence,
+               event.event_type, event.team_id::text, event.player_id::text,
+               event.occurred_at, event.source_reference, event.metadata,
+               attempt.outcome, attempt.cup_delta, attempt.phase,
+               attempt.turn_number, attempt.team_turn_order,
+               attempt.shot_in_team_turn, classification.classification
+        FROM engine_match_events event
+        LEFT JOIN engine_shot_attempts attempt ON attempt.event_id = event.id
+        LEFT JOIN engine_shot_classifications classification
+          ON classification.event_id = event.id
+        WHERE event.revision_id = ANY($1::uuid[])
+        ORDER BY event.revision_id, event.sequence
+      `, [activeRevisionIds])).rows;
     }
+    const liveSessions = (await executor.query<GenerationLiveSessionRow>(`
+      SELECT session.id::text AS session_id, session.match_id::text,
+             session.status, session.current_version, session.current_state
+      FROM engine_live_scoring_sessions session
+      JOIN engine_matches match
+        ON match.tournament_id = session.tournament_id
+       AND match.id = session.match_id
+      WHERE session.tournament_id = $1::uuid
+        AND session.status IN ('open', 'handed_off')
+        AND match.active_revision_id IS NULL
+        AND match.status = 'in_progress'
+      ORDER BY session.match_id
+    `, [tournamentId])).rows;
+    const liveSessionIds = liveSessions.map((session) => session.session_id);
+    const liveEventRows = liveSessionIds.length === 0
+      ? []
+      : (await executor.query<GenerationLiveEventRow>(`
+          SELECT occurrence.session_id::text, occurrence.canonical_event
+          FROM engine_live_scoring_commands occurrence
+          JOIN engine_live_scoring_sessions session
+            ON session.id = occurrence.session_id
+          WHERE occurrence.session_id = ANY($1::uuid[])
+            AND occurrence.sequence <= session.current_version
+            AND occurrence.canonical_event IS NOT NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM engine_live_scoring_commands reversal
+              WHERE reversal.session_id = occurrence.session_id
+                AND reversal.void_target_sequence = occurrence.sequence
+                AND reversal.sequence <= session.current_version
+            )
+          ORDER BY occurrence.session_id, occurrence.sequence
+        `, [liveSessionIds])).rows;
     const generationResult = await executor.query<{
       next_revision: string | number;
     }>(`
@@ -590,7 +673,10 @@ export class PostgresWorkbookReconciliationRepository {
       activeTeamRows,
       activePlayerRows,
       activeRevisionTeamRows,
-      activeRevisionPlayerRows
+      activeRevisionPlayerRows,
+      activeRevisionEventRows,
+      liveSessions,
+      liveEventRows
     ));
 
     return {
@@ -2597,7 +2683,10 @@ function mapGenerationMatch(
   candidateTeams: readonly CandidateTeamRow[],
   candidatePlayers: readonly CandidatePlayerRow[],
   revisionTeams: readonly RevisionTeamRow[],
-  revisionPlayers: readonly RevisionPlayerRow[]
+  revisionPlayers: readonly RevisionPlayerRow[],
+  revisionEvents: readonly RevisionEventRow[],
+  liveSessions: readonly GenerationLiveSessionRow[],
+  liveEvents: readonly GenerationLiveEventRow[]
 ): WorkbookGenerationSourceMatchRecord {
   if (row.side_one_team_id === null || row.side_two_team_id === null) {
     throw new EnginePersistenceInvariantError(
@@ -2614,7 +2703,10 @@ function mapGenerationMatch(
       "Workbook source state is missing active candidate metadata."
     );
   }
-  const participantTeams = row.active_revision_id !== null
+  const liveSession = liveSessions.find((session) => session.match_id === row.id);
+  const participantTeams = liveSession !== undefined
+    ? mapLiveGenerationTeams(liveSession.current_state)
+    : row.active_revision_id !== null
     ? mapRevisionGenerationTeams(
       row.active_revision_id,
       revisionTeams,
@@ -2641,7 +2733,23 @@ function mapGenerationMatch(
     activeScoringPreview: row.active_revision_id === null
       ? null
       : mapActiveScoringPreview(row.active_revision_id, revisionTeams),
-    activeScorecardSource: mapActiveScorecardSource(row, participantTeams),
+    activeScorecardSource: liveSession !== undefined
+      ? projectGenerationScorecard(
+        row.status,
+        participantTeams,
+        liveEvents
+          .filter((event) => event.session_id === liveSession.session_id)
+          .map((event) => event.canonical_event)
+      )
+      : row.active_revision_id !== null
+        ? projectGenerationScorecard(
+          row.status,
+          participantTeams,
+          revisionEvents
+            .filter((event) => event.revision_id === row.active_revision_id)
+            .map(mapRevisionEvent)
+        )
+        : mapActiveScorecardSource(row, participantTeams),
     workbookState: !hasState ? null : {
       rowVersion: Number(row.source_state_version),
       sourceRevisionNumber: Number(row.source_revision_number),
@@ -2688,6 +2796,126 @@ function mapGenerationMatch(
     roundNumber: row.bracket_round_number,
     gameNumberForPair: null,
     sequenceInRound: Number(row.sequence_in_round)
+  };
+}
+
+function projectGenerationScorecard(
+  status: WorkbookGenerationSourceMatchRecord["status"],
+  teams: readonly [
+    WorkbookGenerationSourceMatchTeamRecord,
+    WorkbookGenerationSourceMatchTeamRecord
+  ],
+  events: readonly MatchRevisionEventInput[]
+): WorkbookGenerationSourceMatchRecord["activeScorecardSource"] {
+  if (status !== "in_progress" && status !== "final") return null;
+  return projectCanonicalEventsToScorecard({
+    status: status === "final" ? "FINAL" : "LIVE GAME",
+    participants: teams.map((team) => ({
+      teamId: parseStableUuid(team.teamId, "tournament_team"),
+      players: team.players.map((player) => ({
+        id: parseStableUuid(player.playerId, "tournament_player"),
+        rosterMembershipId: parseStableUuid(
+          player.rosterMembershipId,
+          "roster_membership"
+        ),
+        rosterSlot: player.rosterSlot,
+        displayName: player.displayName
+      }))
+    })) as never,
+    events
+  });
+}
+
+function mapLiveGenerationTeams(
+  currentState: unknown
+): readonly [
+  WorkbookGenerationSourceMatchTeamRecord,
+  WorkbookGenerationSourceMatchTeamRecord
+] {
+  if (!isJsonObject(currentState) || !isJsonObject(currentState.roster) ||
+      !Array.isArray(currentState.roster.teams)) {
+    throw new EnginePersistenceInvariantError(
+      "Started live scoring session is missing its frozen participant roster."
+    );
+  }
+  const teams = currentState.roster.teams.map((value) => {
+    if (!isJsonObject(value) || (value.side !== 1 && value.side !== 2) ||
+        typeof value.teamId !== "string" || !isStableUuid(value.teamId) ||
+        typeof value.displayName !== "string" || !Array.isArray(value.players)) {
+      throw new EnginePersistenceInvariantError(
+        "Live scoring frozen team roster is invalid."
+      );
+    }
+    return {
+      sideNumber: value.side as 1 | 2,
+      teamId: value.teamId,
+      name: value.displayName,
+      players: value.players.map((player) => {
+        if (!isJsonObject(player) || typeof player.playerId !== "string" ||
+            !isStableUuid(player.playerId) ||
+            typeof player.rosterMembershipId !== "string" ||
+            !isStableUuid(player.rosterMembershipId) ||
+            !Number.isSafeInteger(player.rosterSlot) ||
+            Number(player.rosterSlot) <= 0 ||
+            typeof player.displayName !== "string") {
+          throw new EnginePersistenceInvariantError(
+            "Live scoring frozen player roster is invalid."
+          );
+        }
+        return {
+          playerId: player.playerId,
+          rosterMembershipId: player.rosterMembershipId,
+          rosterSlot: Number(player.rosterSlot),
+          displayName: player.displayName
+        };
+      })
+    };
+  }).sort((left, right) => left.sideNumber - right.sideNumber);
+  const sideOne = teams[0];
+  const sideTwo = teams[1];
+  if (teams.length !== 2 || sideOne?.sideNumber !== 1 || sideTwo?.sideNumber !== 2) {
+    throw new EnginePersistenceInvariantError(
+      "Live scoring frozen participant roster requires two ordered sides."
+    );
+  }
+  return [sideOne, sideTwo];
+}
+
+function mapRevisionEvent(row: RevisionEventRow): MatchRevisionEventInput {
+  return {
+    id: parseStableUuid(row.id, "scoring_event"),
+    sequence: row.sequence,
+    type: row.event_type,
+    ...(row.team_id === null
+      ? {}
+      : { teamId: parseStableUuid(row.team_id, "tournament_team") }),
+    ...(row.player_id === null
+      ? {}
+      : { playerId: parseStableUuid(row.player_id, "tournament_player") }),
+    ...(row.occurred_at === null ? {} : { occurredAt: toIso(row.occurred_at) }),
+    ...(row.source_reference === null
+      ? {}
+      : { sourceReference: row.source_reference }),
+    ...(row.outcome === null
+      ? {}
+      : {
+        shotAttempt: {
+          outcome: row.outcome,
+          ...(row.classification === null
+            ? {}
+            : { classification: row.classification }),
+          cupDelta: row.cup_delta ?? 0,
+          ...(row.phase === null ? {} : { phase: row.phase }),
+          ...(row.turn_number === null ? {} : { turnNumber: row.turn_number }),
+          ...(row.team_turn_order === null
+            ? {}
+            : { teamTurnOrder: row.team_turn_order }),
+          ...(row.shot_in_team_turn === null
+            ? {}
+            : { shotInTeamTurn: row.shot_in_team_turn })
+        }
+      }),
+    metadata: row.metadata
   };
 }
 

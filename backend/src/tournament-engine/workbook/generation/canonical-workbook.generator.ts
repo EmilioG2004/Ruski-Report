@@ -13,6 +13,7 @@ import { buildControlSheet } from "./control-sheet.builder";
 import { validateGenerationInput } from "./generation-validation";
 import { buildMetadataSheet } from "./metadata-sheet.builder";
 import { buildScorecardSheet } from "./scorecard-sheet.builder";
+import { preflightCanonicalXlsx } from "../reconciliation/xlsx-preflight";
 import {
   CanonicalWorkbookGenerationInput,
   CanonicalWorkbookMatchInput,
@@ -133,6 +134,7 @@ export async function generateCanonicalTournamentWorkbook(
   );
   const generated = await workbook.xlsx.writeBuffer();
   const buffer = Buffer.from(generated);
+  preflightCanonicalXlsx(buffer);
   return {
     buffer,
     sha256: createHash("sha256").update(buffer).digest("hex"),

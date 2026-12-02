@@ -33,6 +33,33 @@ interface AcquiredWriterLeaseRow {
   expires_at: Date | string;
 }
 
+export interface LiveMatchWriterFence {
+  readonly tournamentId: string;
+  readonly matchId: string;
+  readonly holderId: string;
+  readonly fencingToken: string;
+}
+
+export interface LiveMatchWriterLease {
+  readonly fencingToken: string;
+  readonly expiresAt: string;
+}
+
+export type LiveMatchWriterClaim =
+  | {
+      readonly acquired: true;
+      readonly lease: LiveMatchWriterLease;
+      readonly previous?: LiveMatchWriterLease & {
+        readonly mode: ScoringWriterMode;
+        readonly holderId: string;
+      };
+    }
+  | {
+      readonly acquired: false;
+      readonly activeMode: ScoringWriterMode;
+      readonly expiresAt: string;
+    };
+
 export class PostgresMatchWriterRepository
 implements MatchWriterRepositoryContract {
   private readonly transactions: TournamentEngineTransactionManager;
@@ -54,6 +81,110 @@ implements MatchWriterRepositoryContract {
     return this.transactions.run((transaction) =>
       this.releaseInTransaction(input, transaction)
     );
+  }
+
+  /** The caller holds the match lock and has verified the requesting assignment. */
+  async claimLiveInTransaction(
+    input: Omit<LiveMatchWriterFence, "fencingToken"> & { readonly leaseSeconds: number },
+    transaction: TransactionContext
+  ): Promise<LiveMatchWriterClaim> {
+    assertLiveLeaseDuration(input.leaseSeconds);
+    const executor = engineExecutor(this.database, transaction);
+    await assertMatchScope(executor, input.tournamentId, input.matchId);
+    const existing = await lockWriterLease(executor, input.matchId);
+
+    if (existing?.active) {
+      if (existing.mode === "in_app_live" && existing.holder_id === input.holderId) {
+        return { acquired: true, lease: liveLease(existing) };
+      }
+      if (existing.mode !== "in_app_live" ||
+          await isEligibleLiveHolder(executor, input, existing.holder_id)) {
+        return {
+          acquired: false,
+          activeMode: existing.mode,
+          expiresAt: liveLease(existing).expiresAt
+        };
+      }
+    }
+
+    const result = await executor.query<AcquiredWriterLeaseRow>(`
+      WITH server_time AS (SELECT clock_timestamp() AS acquired_at)
+      INSERT INTO engine_match_writer_leases (
+        match_id, mode, holder_id, fencing_token, acquired_at, expires_at
+      )
+      SELECT $1::uuid, 'in_app_live', $2, 1, acquired_at,
+             acquired_at + make_interval(secs => $3::integer)
+      FROM server_time
+      ON CONFLICT (match_id) DO UPDATE SET
+        mode = EXCLUDED.mode,
+        holder_id = EXCLUDED.holder_id,
+        fencing_token = engine_match_writer_leases.fencing_token + 1,
+        acquired_at = EXCLUDED.acquired_at,
+        expires_at = EXCLUDED.expires_at,
+        released_at = NULL,
+        metadata = '{}'::jsonb
+      RETURNING fencing_token, expires_at
+    `, [input.matchId, input.holderId, input.leaseSeconds]);
+    const row = result.rows[0];
+    if (row === undefined) {
+      throw new EnginePersistenceInvariantError("Live scoring did not acquire its writer lease.");
+    }
+    return {
+      acquired: true,
+      lease: liveLease(row),
+      ...(existing === undefined ? {} : {
+        previous: { ...liveLease(existing), mode: existing.mode, holderId: existing.holder_id }
+      })
+    };
+  }
+
+  async assertLiveFenceInTransaction(
+    input: LiveMatchWriterFence,
+    transaction: TransactionContext
+  ): Promise<LiveMatchWriterLease> {
+    const executor = engineExecutor(this.database, transaction);
+    const lease = await lockWriterLease(executor, input.matchId);
+    if (lease === undefined || lease.mode !== "in_app_live" || !lease.active ||
+        lease.holder_id !== input.holderId || String(lease.fencing_token) !== input.fencingToken) {
+      throw liveFenceConflict();
+    }
+    return liveLease(lease);
+  }
+
+  /** Heartbeat serializes on the match lease without acquiring the tournament gate. */
+  async renewLiveInTransaction(
+    input: LiveMatchWriterFence & { readonly leaseSeconds: number },
+    transaction: TransactionContext
+  ): Promise<LiveMatchWriterLease> {
+    assertLiveLeaseDuration(input.leaseSeconds);
+    const executor = engineExecutor(this.database, transaction);
+    const result = await executor.query<AcquiredWriterLeaseRow>(`
+      WITH server_time AS (SELECT clock_timestamp() AS renewed_at)
+      UPDATE engine_match_writer_leases lease
+      SET expires_at = server_time.renewed_at + make_interval(secs => $4::integer)
+      FROM server_time
+      WHERE lease.match_id = $1::uuid AND lease.mode = 'in_app_live'
+        AND lease.holder_id = $2 AND lease.fencing_token = $3::bigint
+        AND lease.released_at IS NULL AND lease.expires_at > server_time.renewed_at
+      RETURNING lease.fencing_token, lease.expires_at
+    `, [input.matchId, input.holderId, input.fencingToken, input.leaseSeconds]);
+    const row = result.rows[0];
+    if (row === undefined) throw liveFenceConflict();
+    return liveLease(row);
+  }
+
+  async releaseLiveInTransaction(
+    input: LiveMatchWriterFence,
+    transaction: TransactionContext
+  ): Promise<boolean> {
+    const executor = engineExecutor(this.database, transaction);
+    const released = await executor.query(`
+      UPDATE engine_match_writer_leases
+      SET released_at = clock_timestamp()
+      WHERE match_id = $1::uuid AND mode = 'in_app_live'
+        AND holder_id = $2 AND fencing_token = $3::bigint AND released_at IS NULL
+    `, [input.matchId, input.holderId, input.fencingToken]);
+    return released.rowCount === 1;
   }
 
   async acquireInTransaction(
@@ -78,6 +209,9 @@ implements MatchWriterRepositoryContract {
     await lockEngineTournament(executor, input.tournamentId);
     await lockEngineMatch(executor, input.matchId);
     await assertMatchScope(executor, input.tournamentId, input.matchId);
+    if (input.mode !== "in_app_live") {
+      await assertNoOpenLiveStream(executor, input.tournamentId, input.matchId);
+    }
     const existing = await lockWriterLease(executor, input.matchId);
 
     if (
@@ -165,6 +299,67 @@ implements MatchWriterRepositoryContract {
     );
     return released.rowCount === 1;
   }
+}
+
+async function assertNoOpenLiveStream(
+  executor: EnginePostgresExecutor,
+  tournamentId: string,
+  matchId: string
+): Promise<void> {
+  const result = await executor.query(`
+    SELECT 1 FROM engine_live_scoring_sessions
+    WHERE tournament_id = $1::uuid AND match_id = $2::uuid
+      AND status = 'open' AND started_at IS NOT NULL
+  `, [tournamentId, matchId]);
+  if (result.rows.length > 0) {
+    throw new EngineWriterLeaseConflictError(
+      "Hand off the open live scorecard before applying a workbook or operator correction."
+    );
+  }
+}
+
+function liveLease(row: AcquiredWriterLeaseRow): LiveMatchWriterLease {
+  return {
+    fencingToken: String(row.fencing_token),
+    expiresAt: new Date(row.expires_at).toISOString()
+  };
+}
+
+function assertLiveLeaseDuration(leaseSeconds: number): void {
+  if (!Number.isSafeInteger(leaseSeconds) || leaseSeconds < 1 || leaseSeconds > 300) {
+    throw new EnginePersistenceInvariantError("Live writer lease duration must be between 1 and 300 seconds.");
+  }
+}
+
+function liveFenceConflict(): EngineWriterLeaseConflictError {
+  return new EngineWriterLeaseConflictError(
+    "The live match writer lease is missing, expired, released, or superseded."
+  );
+}
+
+async function isEligibleLiveHolder(
+  executor: EnginePostgresExecutor,
+  input: { readonly tournamentId: string; readonly matchId: string },
+  holderId: string
+): Promise<boolean> {
+  const result = await executor.query<{ eligible: boolean }>(`
+    SELECT EXISTS (
+      SELECT 1 FROM scorekeeper_sessions session
+      JOIN scorekeeper_accounts account ON account.id = session.scorekeeper_id
+      WHERE session.id::text = $1
+        AND account.status = 'active' AND session.credential_version = account.credential_version
+        AND session.revoked_at IS NULL AND session.expires_at > clock_timestamp()
+        AND session.idle_expires_at > clock_timestamp()
+        AND EXISTS (
+          SELECT 1 FROM scorekeeper_assignments assignment
+          WHERE assignment.scorekeeper_id = account.id AND assignment.tournament_id = $2::uuid
+            AND (assignment.scope_kind = 'tournament' OR assignment.match_id = $3::uuid)
+            AND assignment.revoked_at IS NULL
+            AND (assignment.expires_at IS NULL OR assignment.expires_at > clock_timestamp())
+        )
+    ) AS eligible
+  `, [holderId, input.tournamentId, input.matchId]);
+  return result.rows[0]?.eligible === true;
 }
 
 export async function assertEngineWriterFence(

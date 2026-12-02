@@ -32,6 +32,13 @@ describe("administrator web rendering", () => {
     expect(html).toContain("href=\"/api/admin/app/assets/admin.css\"");
   });
 
+  it("shows scorekeeper management only when live scoring is enabled", () => {
+    const input = { principal: PRINCIPAL, csrfToken: "csrf", tournaments: [] };
+    expect(renderTournamentListPage(input)).not.toContain("/api/admin/app/scorekeepers");
+    expect(renderTournamentListPage({ ...input, scoringEnabled: true }))
+      .toContain('href="/api/admin/app/scorekeepers"');
+  });
+
   it("renders labeled authentication controls and never reflects an invitation token", () => {
     const signIn = renderSignInPage({ csrfToken: "csrf" });
     expect(signIn).toContain("<label for=\"field-loginName\">Login name</label>");

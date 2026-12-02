@@ -72,7 +72,7 @@ describe("AdminTournamentWorkbookService", () => {
     expect(response).toMatchObject({
       tournamentId: TOURNAMENT_ID,
       revision: 1,
-      schemaVersion: 1,
+      schemaVersion: 2,
       artifactSha256: storedInput?.artifactDigest
     });
     expect(response.downloadUrl).toBe(

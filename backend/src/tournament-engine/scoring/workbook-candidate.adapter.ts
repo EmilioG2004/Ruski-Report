@@ -18,7 +18,14 @@ import {
   digestWorkbookValue,
   WorkbookRevisionCandidateInput
 } from "../workbook/persistence/contracts";
-import { reduceCanonicalRuskiEvents } from "./canonical-event.reducer";
+import type {
+  CanonicalWorkbookPhaseTransition,
+  CanonicalWorkbookRowProvenance
+} from "../workbook/generation/types";
+import {
+  canonicalRuskiCupDelta,
+  reduceCanonicalRuskiEvents
+} from "./canonical-event.reducer";
 import {
   MaterializedWorkbookCandidate,
   MaterializeWorkbookCandidateInput,
@@ -34,6 +41,7 @@ import {
 const DIGEST_PATTERN = /^[a-f0-9]{64}$/;
 const V1_CONTRACT = "workbook-match-revision-candidate-v1";
 const V2_CONTRACT = "workbook-match-revision-candidate-v2";
+const V3_CONTRACT = "workbook-match-revision-candidate-v3";
 const V1_KEYS = new Set([
   "contract",
   "semanticCandidateId",
@@ -72,6 +80,7 @@ interface CandidateRow extends CandidateParticipant {
   readonly worksheetRow: number;
   readonly shotNumber: number;
   readonly markers: CandidateMarkers;
+  readonly provenance?: CanonicalWorkbookRowProvenance;
 }
 
 interface ParsedCandidate {
@@ -80,6 +89,7 @@ interface ParsedCandidate {
   readonly matchId: WorkbookRevisionCandidateInput["matchId"];
   readonly participants: readonly CandidateParticipant[];
   readonly rows: readonly CandidateRow[];
+  readonly phaseTransitions: readonly CanonicalWorkbookPhaseTransition[];
 }
 
 export function previewWorkbookCandidate(
@@ -196,7 +206,9 @@ function parseCandidate(candidate: WorkbookRevisionCandidateInput): ParsedCandid
   const contract = envelope.contract;
   const expectedContract = candidate.envelopeSchemaVersion === 1
     ? V1_CONTRACT
-    : candidate.envelopeSchemaVersion === 2 ? V2_CONTRACT : undefined;
+    : candidate.envelopeSchemaVersion === 2
+      ? V2_CONTRACT
+      : candidate.envelopeSchemaVersion === 3 ? V3_CONTRACT : undefined;
   if (contract !== expectedContract) {
     issues.push(scoringIssue(
       "CANDIDATE_CONTRACT_UNSUPPORTED",
@@ -238,7 +250,25 @@ function parseCandidate(candidate: WorkbookRevisionCandidateInput): ParsedCandid
   validateParticipantsAgainstLedger(candidate, participants, issues);
   const playersPerTeam = validateParticipantShape(participants, issues);
   const rows = parseRows(envelope.rows, issues);
-  validateRows(rows, participants, playersPerTeam, issues);
+  const phaseTransitions = contract === V3_CONTRACT
+    ? parsePhaseTransitions(envelope.phaseTransitions, issues)
+    : [];
+  if (contract === V3_CONTRACT &&
+      (envelope.workbookSchemaVersion !== 2 ||
+       envelope.scorecardLayoutVersion !== 2)) {
+    issues.push(scoringIssue(
+      "CANDIDATE_LAYOUT_VERSION_INVALID",
+      "Dynamic workbook candidates require workbook and scorecard layout v2.",
+      "envelope.scorecardLayoutVersion"
+    ));
+  }
+  validateRows(
+    rows,
+    participants,
+    playersPerTeam,
+    contract === V3_CONTRACT,
+    issues
+  );
 
   if (issues.length > 0 || semanticCandidateId === undefined ||
       tournamentId === undefined || matchId === undefined) {
@@ -249,7 +279,8 @@ function parseCandidate(candidate: WorkbookRevisionCandidateInput): ParsedCandid
     tournamentId: parseStableUuid(tournamentId, "tournament"),
     matchId: parseStableUuid(matchId, "match"),
     participants,
-    rows
+    rows,
+    phaseTransitions
   };
 }
 
@@ -520,7 +551,10 @@ function parseRows(
       teamId: parseStableUuid(teamId, "tournament_team"),
       playerId: parseStableUuid(playerId, "tournament_player"),
       rosterMembershipId: parseStableUuid(membershipId, "roster_membership"),
-      markers
+      markers,
+      ...(item.provenance === undefined
+        ? {}
+        : { provenance: parseProvenance(item.provenance, issues, path) })
     }];
   });
 }
@@ -556,16 +590,114 @@ function parseMarkers(
   return markers;
 }
 
+function parseProvenance(
+  value: unknown,
+  issues: ReturnType<typeof scoringIssue>[],
+  rowPath: string
+): CanonicalWorkbookRowProvenance | undefined {
+  const path = `${rowPath}.provenance`;
+  if (!isRecord(value)) {
+    issues.push(scoringIssue(
+      "CANDIDATE_ROW_PROVENANCE_INVALID",
+      "Dynamic workbook row provenance must be an object.",
+      path
+    ));
+    return undefined;
+  }
+  const allowed = new Set([
+    "shotOccurrenceId", "vomOccurrenceId", "shotSequence", "vomSequence",
+    "phase", "overtimeRound", "turnNumber", "teamTurnOrder",
+    "shotInTeamTurn", "sourceWorksheetRow"
+  ]);
+  const optionalUuid = (item: unknown) => item === undefined || uuidText(item) !== undefined;
+  const optionalPositive = (item: unknown) => item === undefined ||
+    positiveInteger(item) !== undefined;
+  const valid = Object.keys(value).every((key) => allowed.has(key)) &&
+    optionalUuid(value.shotOccurrenceId) &&
+    optionalUuid(value.vomOccurrenceId) &&
+    optionalPositive(value.shotSequence) &&
+    optionalPositive(value.vomSequence) &&
+    (value.phase === undefined || (
+      typeof value.phase === "string" && value.phase.trim().length > 0
+    )) &&
+    (value.overtimeRound === undefined || (
+      Number.isSafeInteger(value.overtimeRound) && Number(value.overtimeRound) >= 0
+    )) &&
+    optionalPositive(value.turnNumber) &&
+    optionalPositive(value.teamTurnOrder) &&
+    optionalPositive(value.shotInTeamTurn) &&
+    optionalPositive(value.sourceWorksheetRow);
+  if (!valid) {
+    issues.push(scoringIssue(
+      "CANDIDATE_ROW_PROVENANCE_INVALID",
+      "Dynamic workbook row provenance is malformed.",
+      path
+    ));
+    return undefined;
+  }
+  return value as CanonicalWorkbookRowProvenance;
+}
+
+function parsePhaseTransitions(
+  value: unknown,
+  issues: ReturnType<typeof scoringIssue>[]
+): CanonicalWorkbookPhaseTransition[] {
+  if (!Array.isArray(value)) {
+    issues.push(scoringIssue(
+      "CANDIDATE_PHASE_TRANSITIONS_INVALID",
+      "Dynamic workbook phase transitions must be an array.",
+      "envelope.phaseTransitions"
+    ));
+    return [];
+  }
+  const ids = new Set<string>();
+  const sequences = new Set<number>();
+  return value.flatMap((item, index) => {
+    const path = `envelope.phaseTransitions.${index}`;
+    if (!isRecord(item) || uuidText(item.occurrenceId) === undefined ||
+        positiveInteger(item.sequence) === undefined ||
+        !isRecord(item.toPhase) ||
+        !(item.fromPhase === null || isRecord(item.fromPhase)) ||
+        !(item.selectedTeamId === null || uuidText(item.selectedTeamId) !== undefined) ||
+        ids.has(String(item.occurrenceId)) || sequences.has(Number(item.sequence))) {
+      issues.push(scoringIssue(
+        "CANDIDATE_PHASE_TRANSITIONS_INVALID",
+        "Dynamic workbook phase transition is invalid or duplicated.",
+        path
+      ));
+      return [];
+    }
+    ids.add(String(item.occurrenceId));
+    sequences.add(Number(item.sequence));
+    return [{
+      occurrenceId: String(item.occurrenceId),
+      sequence: Number(item.sequence),
+      fromPhase: item.fromPhase as Readonly<Record<string, unknown>> | null,
+      toPhase: item.toPhase as Readonly<Record<string, unknown>>,
+      selectedTeamId: item.selectedTeamId === null
+        ? null
+        : String(item.selectedTeamId)
+    }];
+  });
+}
+
 function validateRows(
   rows: readonly CandidateRow[],
   participants: readonly CandidateParticipant[],
   playersPerTeam: number,
+  dynamic: boolean,
   issues: ReturnType<typeof scoringIssue>[]
 ): void {
-  if (rows.length !== 160) {
+  const endRow = dynamic
+    ? Math.max(89, ...rows.map((row) => row.worksheetRow))
+    : 89;
+  const expectedRowCount = (endRow - 9) * 2;
+  if (rows.length !== expectedRowCount) {
     issues.push(scoringIssue(
       "CANDIDATE_ROW_SET_INVALID",
-      "Workbook candidate must preserve all eighty structural rows per side.",
+      dynamic
+        ? "Dynamic workbook candidate must preserve every structural row through its declared end."
+        : "Workbook candidate must preserve all eighty structural rows per side.",
       "envelope.rows"
     ));
   }
@@ -583,7 +715,7 @@ function validateRows(
     const expectedSlot = (row.worksheetRow - 10) % playersPerTeam + 1;
     const expectedShot = Math.floor((row.worksheetRow - 10) / playersPerTeam) + 1;
     const participant = participantBySlot.get(`${row.sideNumber}:${expectedSlot}`);
-    if (row.worksheetRow < 10 || row.worksheetRow > 89 || seen.has(key) ||
+    if (row.worksheetRow < 10 || row.worksheetRow > endRow || seen.has(key) ||
         row.rosterSlot !== expectedSlot || row.shotNumber !== expectedShot) {
       issues.push(scoringIssue(
         "CANDIDATE_ROW_SEQUENCE_INVALID",
@@ -603,7 +735,7 @@ function validateRows(
     }
   });
   for (const sideNumber of [1, 2] as const) {
-    for (let worksheetRow = 10; worksheetRow <= 89; worksheetRow += 1) {
+    for (let worksheetRow = 10; worksheetRow <= endRow; worksheetRow += 1) {
       if (!seen.has(`${sideNumber}:${worksheetRow}`)) {
         issues.push(scoringIssue(
           "CANDIDATE_ROW_SET_INVALID",
@@ -629,15 +761,53 @@ function createEvents(
       left.rosterSlot - right.rosterSlot ||
       left.worksheetRow - right.worksheetRow
     );
-  const events: MatchRevisionEventInput[] = [];
-  activeRows.forEach((row) => {
+  const ordered: Array<{
+    sourceSequence: number;
+    tie: string;
+    build: (sequence: number) => MatchRevisionEventInput;
+  }> = parsed.phaseTransitions.map((transition) => ({
+    sourceSequence: transition.sequence,
+    tie: `0:${transition.occurrenceId}`,
+    build: (sequence) => createPhaseTransitionEvent(
+      candidate,
+      parsed,
+      revisionId,
+      transition,
+      sequence
+    )
+  }));
+  activeRows.forEach((row, visualIndex) => {
+    const fallback = 1_000_000_000 + visualIndex * 2;
     if (row.markers.make || row.markers.miss) {
-      events.push(createAttemptEvent(candidate, parsed, revisionId, row, events.length + 1));
+      ordered.push({
+        sourceSequence: row.provenance?.shotSequence ?? fallback,
+        tie: `1:${row.sideNumber}:${row.worksheetRow}`,
+        build: (sequence) => createAttemptEvent(
+          candidate,
+          parsed,
+          revisionId,
+          row,
+          sequence
+        )
+      });
     }
     if (row.markers.vom) {
-      events.push(createVomEvent(candidate, parsed, revisionId, row, events.length + 1));
+      ordered.push({
+        sourceSequence: row.provenance?.vomSequence ?? fallback + 1,
+        tie: `2:${row.sideNumber}:${row.worksheetRow}`,
+        build: (sequence) => createVomEvent(
+          candidate,
+          parsed,
+          revisionId,
+          row,
+          sequence
+        )
+      });
     }
   });
+  const events = ordered.sort((left, right) =>
+    left.sourceSequence - right.sourceSequence || left.tie.localeCompare(right.tie)
+  ).map((item, index) => item.build(index + 1));
   const hasAttempt = events.some((event) => event.type === "shot_attempt");
   if (candidate.proposedScoreAvailability === "complete" && !hasAttempt) {
     rejectScoring(
@@ -656,6 +826,36 @@ function createEvents(
   return events;
 }
 
+function createPhaseTransitionEvent(
+  candidate: WorkbookRevisionCandidateInput,
+  parsed: ParsedCandidate,
+  revisionId: MatchRevisionId,
+  transition: CanonicalWorkbookPhaseTransition,
+  sequence: number
+): MatchRevisionEventInput {
+  return {
+    id: parseStableUuid(
+      createUuidV5(
+        revisionId,
+        `phase|source:${transition.occurrenceId}|sequence:${transition.sequence}`
+      ),
+      "scoring_event"
+    ),
+    sequence,
+    type: "phase_transition",
+    sourceReference: `workbook-candidate:${candidate.candidateId}:phase:${transition.sequence}`,
+    metadata: {
+      sourceContract: "canonical-workbook-scorecard-v2",
+      semanticCandidateId: parsed.semanticCandidateId,
+      sourceOccurrenceId: transition.occurrenceId,
+      sourceSequence: transition.sequence,
+      fromPhase: transition.fromPhase,
+      toPhase: transition.toPhase,
+      selectedTeamId: transition.selectedTeamId
+    }
+  };
+}
+
 function createAttemptEvent(
   candidate: WorkbookRevisionCandidateInput,
   parsed: ParsedCandidate,
@@ -669,10 +869,7 @@ function createAttemptEvent(
     : row.markers.di ? "di" as const
     : undefined;
   const outcome = row.markers.make ? "make" as const : "miss" as const;
-  const cupDelta = outcome === "make" ? 1
-    : classification === "di" ? 2
-    : classification === "tri" ? 3
-    : 0;
+  const cupDelta = canonicalRuskiCupDelta(outcome, classification);
   return {
     id: eventId(revisionId, row, "shot_attempt"),
     sequence,
@@ -684,9 +881,12 @@ function createAttemptEvent(
       outcome,
       ...(classification === undefined ? {} : { classification }),
       cupDelta,
-      turnNumber: row.shotNumber,
-      teamTurnOrder: row.sideNumber,
-      shotInTeamTurn: row.rosterSlot
+      ...(row.provenance?.phase === undefined
+        ? {}
+        : { phase: row.provenance.phase }),
+      turnNumber: row.provenance?.turnNumber ?? row.shotNumber,
+      teamTurnOrder: row.provenance?.teamTurnOrder ?? row.sideNumber,
+      shotInTeamTurn: row.provenance?.shotInTeamTurn ?? row.rosterSlot
     },
     metadata: eventMetadata(parsed, row)
   };
@@ -712,13 +912,27 @@ function createVomEvent(
 
 function eventMetadata(parsed: ParsedCandidate, row: CandidateRow) {
   return {
-    sourceContract: "canonical-workbook-scorecard-v1",
+    sourceContract: row.provenance === undefined
+      ? "canonical-workbook-scorecard-v1"
+      : "canonical-workbook-scorecard-v2",
     semanticCandidateId: parsed.semanticCandidateId,
     worksheetRow: row.worksheetRow,
     sourceShotNumber: row.shotNumber,
     sideNumber: row.sideNumber,
     rosterSlot: row.rosterSlot,
-    sourcePhaseAvailability: "unrecorded"
+    sourcePhaseAvailability: row.provenance?.phase === undefined
+      ? "unrecorded"
+      : "recorded",
+    ...(row.provenance === undefined ? {} : {
+      sourceOccurrenceId: row.provenance.shotOccurrenceId ??
+        row.provenance.vomOccurrenceId ?? null,
+      sourceShotOccurrenceId: row.provenance.shotOccurrenceId ?? null,
+      sourceVomOccurrenceId: row.provenance.vomOccurrenceId ?? null,
+      sourceSequence: row.provenance.shotSequence ??
+        row.provenance.vomSequence ?? null,
+      phase: row.provenance.phase ?? null,
+      overtimeRound: row.provenance.overtimeRound ?? null
+    })
   };
 }
 

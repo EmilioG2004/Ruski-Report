@@ -3,6 +3,7 @@
 /** Dispatches small release checks behind one documented operator command. */
 
 import { runLocalQualification } from "./local-suite.mjs";
+import { runLiveScoringLocalQualification } from "./live-scoring-local.mjs";
 import { runProductionReadQualification } from "./production-read.mjs";
 import { fileURLToPath } from "node:url";
 
@@ -11,6 +12,9 @@ const command = process.argv[2];
 switch (command) {
   case "local":
     printSummary(runLocalQualification());
+    break;
+  case "live-scoring-local":
+    printSummary(runLiveScoringLocalQualification());
     break;
   case "production-read": {
     const result = await runProductionReadQualification();
@@ -41,7 +45,7 @@ switch (command) {
 function usage() {
   console.error(
     "Usage: node scripts/release-qualification/run.mjs " +
-      "<local|production-read|logs LOG_FILE CANARY_FILE>"
+      "<local|live-scoring-local|production-read|logs LOG_FILE CANARY_FILE>"
   );
   process.exit(2);
 }
