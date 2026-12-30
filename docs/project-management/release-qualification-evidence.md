@@ -274,3 +274,39 @@ decision is tracked in [issue #65](https://github.com/EmilioG2004/Ruski-Report/i
 Release qualification requires a clean commit, hardware and durable storage
 checks, and physical iPhone evidence. The release configuration defaults to
 `LIVE_SCORING_ENABLED=false`.
+
+## 2026-12-30 · Raspberry Pi live scoring preflight
+
+**Functional checks passed. Release qualification remains open.** This run
+tested [candidate 2719e96](https://github.com/EmilioG2004/Ruski-Report/commit/2719e9675f2116556e0cc487697dfefee94ce198)
+from [PR #67](https://github.com/EmilioG2004/Ruski-Report/pull/67) on an ARM64
+Raspberry Pi 5. The production API stayed on `8ff8899`.
+
+The candidate compiled on the Pi with Node 22.23.2. The test API and a
+disposable PostgreSQL 17.10 cluster shared a loopback-only network with no
+published ports or production mounts. All tournament data was synthetic.
+The test database used RAM. The host had only a microSD card attached, so
+this run measured neither microSD nor SSD performance. CPU and process
+limits were active. The host kernel did not enforce Docker memory limits.
+
+| Check | Result |
+| --- | --- |
+| Build and tests | The TypeScript build and all 60 tests in 12 focused Jest suites passed. Coverage included scoring, authorization, writer ownership, playoff advancement, public projections and Excel round trips. |
+| Migration | Restored a disposable schema 13 backup into a second database. The candidate applied only migrations 14–16 to the original database and applied none on a second run. Separate tests exercised populated synthetic fixtures. |
+| Feature controls | Scoring routes returned 404 by default and when explicitly disabled. Enabling scoring without a dedicated secret prevented startup. With scoring enabled, unauthenticated assignment, session and match claim requests returned 401. |
+| Scorer access | The server accepted an invitation and rejected its reuse. After sign-out and sign-in, the scorer could claim the assigned match. The server denied a claim on another match. |
+| Live match | Exercised Start, normal play, a made shot, heartbeat, release, reconnect, reclaim, Undo, Redemption, Overtime and Finalize. Retrying the shot and Finalize returned the original command and projection versions. Nine accepted commands produced nine distinct match versions observed over WebSocket. Both teams’ public scores matched the scorer’s view at every version, and the final winner was correct. |
+| Recovery | Restored the completed match into a fresh database. Digests matched for commands, sessions, matches, projections, active pointers, checkpoints and scorer audit records. With scoring disabled, the candidate still served all nine pinned versions and the latest final result. |
+| Previous backend | A separate copy of the deployed image passed health, games, current tournament and historical tournament reads on restored schema 13 and empty schema 16 before scoring. Compatibility with an older iOS client during active scoring remains unverified. |
+
+The temporary containers, databases and staging files were removed. The
+original API and database containers remained healthy. No production data
+or deployment configuration changed.
+
+[Issue #65](https://github.com/EmilioG2004/Ruski-Report/issues/65) still requires
+a physical iPhone scoring session with a separate spectator, and an
+eight-match run on isolated Pi-class hardware with SSD-backed PostgreSQL.
+Measure tap-to-visible latency on the spectator device. The loopback
+WebSocket check established correctness only. See the
+[release and canary criteria](release-qualification.md#release-and-canary)
+before any enablement decision.
