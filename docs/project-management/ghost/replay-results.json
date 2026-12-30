@@ -1,0 +1,130 @@
+{
+  "simulationsPerMatch": 30000,
+  "earlierGames": 22,
+  "excluded": {
+    "noCard": 3,
+    "overlap": 22,
+    "repeatedPairing": 1,
+    "roster": 1
+  },
+  "totalTeamsInSample": 29,
+  "referenceAttempts": 4156,
+  "pregame": {
+    "neutral": {
+      "n": 32,
+      "correct": 0,
+      "tied": 32,
+      "brier": 0.25,
+      "logLoss": 0.6931471805599448,
+      "averageFavorite": 0.5
+    },
+    "ghost": {
+      "n": 32,
+      "correct": 14,
+      "tied": 0,
+      "brier": 0.2740181483680556,
+      "logLoss": 0.7465839860470792,
+      "averageFavorite": 0.6419010416666666
+    },
+    "bothStandings": {
+      "n": 22,
+      "correct": 12,
+      "tied": 0,
+      "brier": 0.24068518333333333,
+      "logLoss": 0.6738703966860223,
+      "averageFavorite": 0.6365909090909092
+    },
+    "incompleteStandings": {
+      "n": 10,
+      "correct": 2,
+      "tied": 0,
+      "brier": 0.3473506714444445,
+      "logLoss": 0.906553882641405,
+      "averageFavorite": 0.6535833333333334
+    },
+    "highCoverage": {
+      "n": 11,
+      "correct": 5,
+      "tied": 0,
+      "brier": 0.2328166018181818,
+      "logLoss": 0.6586157043937094,
+      "averageFavorite": 0.6614060606060606
+    },
+    "betterShootingCorrect": 15,
+    "shootingTies": 0
+  },
+  "live": {
+    "10": {
+      "training": 22,
+      "beta": 0.6686171008933429,
+      "lead": {
+        "n": 32,
+        "correct": 19,
+        "tied": 8,
+        "brier": 0.20238901928143654,
+        "logLoss": 0.6405865111388576,
+        "averageFavorite": 0.7077982214662482
+      },
+      "leadPlusPregame": {
+        "n": 32,
+        "correct": 19,
+        "tied": 0,
+        "brier": 0.23804021541059717,
+        "logLoss": 0.7043035687373369,
+        "averageFavorite": 0.7605540648960286
+      },
+      "leader60": {
+        "n": 32,
+        "correct": 19,
+        "tied": 8,
+        "brier": 0.21375000000000008,
+        "logLoss": 0.61975993610638,
+        "averageFavorite": 0.575
+      },
+      "pregame": {
+        "n": 32,
+        "correct": 14,
+        "tied": 0,
+        "brier": 0.2740181483680556,
+        "logLoss": 0.7465839860470792,
+        "averageFavorite": 0.6419010416666666
+      }
+    },
+    "20": {
+      "training": 19,
+      "beta": 0.5546429145318775,
+      "lead": {
+        "n": 31,
+        "correct": 16,
+        "tied": 7,
+        "brier": 0.21672851391199927,
+        "logLoss": 0.616180071774284,
+        "averageFavorite": 0.6824790663901423
+      },
+      "leadPlusPregame": {
+        "n": 31,
+        "correct": 17,
+        "tied": 0,
+        "brier": 0.23999573368397425,
+        "logLoss": 0.6992266545018756,
+        "averageFavorite": 0.7337775411833002
+      },
+      "leader60": {
+        "n": 31,
+        "correct": 16,
+        "tied": 7,
+        "brier": 0.23193548387096782,
+        "logLoss": 0.6566311644893129,
+        "averageFavorite": 0.5774193548387097
+      },
+      "pregame": {
+        "n": 31,
+        "correct": 13,
+        "tied": 0,
+        "brier": 0.2799374192473119,
+        "logLoss": 0.7591217337824707,
+        "averageFavorite": 0.6400548387096773
+      }
+    }
+  }
+}
