@@ -4,7 +4,7 @@
 
 Track delivery in [M8](https://github.com/EmilioG2004/Ruski-Report/milestone/8) and [epic #68](https://github.com/EmilioG2004/Ruski-Report/issues/68). See the [aggregate results](replay-results.json) and [replay script](../../../scripts/ghost/ghost-replay.cjs).
 
-Based on the local native live-scoring candidate `130222d` in [PR #67](https://github.com/EmilioG2004/Ruski-Report/pull/67). This report proposes work. It does not change [release issue #65](https://github.com/EmilioG2004/Ruski-Report/issues/65), the app, or production.
+The historical analysis used native live-scoring candidate `130222d` in [PR #67](https://github.com/EmilioG2004/Ruski-Report/pull/67). The [prospective evaluation protocol v1](evaluation-v1.md) defines the separate rules for future games, including newcomers, checkpoint eligibility, baselines and the release criteria.
 
 ## Recommendation
 
@@ -76,38 +76,38 @@ The reference has **4,156 attempts in 56 recorded games**. Each game contributes
 
 ## Proposed delivery sequence
 
-### 1. Keep the native scoring release on track
+### 1. Prepare the offline evaluation
 
-Finish the iPhone and hardware work in [#65](https://github.com/EmilioG2004/Ruski-Report/issues/65) on the current candidate. Use a separate branch and a disabled GHOST flag for the pilot. The first deliverable is an **offline replay and private forecast report**. It can run on the operator Mac, needs no production schema change, and can evaluate test matches after they finish.
+Keep GHOST disabled by default. Defer physical iPhone qualification until the private simulator preview passes. Other native scoring, storage and release checks can continue. The first deliverable is an **offline replay and private forecast report**. It can run on the operator Mac, needs no production schema change, and can evaluate test matches after they finish.
 
-- Confirm the stable match ID, roster membership at Start and source revision. A substitute inherits no personal history from the player replaced.
+- Confirm the stable match ID, roster membership at Start and committed session version. Players without verified history start at the pooled shooting rate. A substitute brings only their own history. Two veterans on a new team keep individual records and start with no pair adjustment.
 - Freeze each pregame estimate before that match’s first shot. Exclude the current game, future standings, later corrections and simultaneous unfinished games from the rating inputs.
-- At Start, after ten attempts per side and after twenty, record the probability, model version, feature cutoff, coverage, match revision and source projection. Keep retrospective replays distinct from forecasts actually made in real time.
+- At Start, after ten attempts per side and after twenty, record the probability, model version, feature cutoff, coverage, live session ID and version, and source projection. Link the final match revision only when it exists. Keep retrospective replays distinct from forecasts actually made in real time.
 - For Excel uploads containing an already completed game, report a replay only. Do not claim it was forecast in advance. Leave legacy imports and the existing full-workbook endpoint untouched.
 - Keep the raw workbooks, names and scorer credentials out of the app bundle, Git, analytics output and logs.
 
 **Done when** the same pinned inputs reproduce the result, swapping team order complements the probability, a duplicate command cannot double-count a shot, and future events cannot change a saved forecast.
 
-### 2. Add a private live experiment
+### 2. Qualify a private preview with native scoring
 
-After baseline scoring qualification, run one synthetic game with a scorer and a separate spectator. Use an independent, framework-free TypeScript module such as `backend/src/ghost/`. Train offline and ship a versioned set of coefficients. A Pi can evaluate this small arithmetic model without a hosted model service. Measure the actual overhead before enabling it.
+First run a synthetic game through the [private backend](https://github.com/EmilioG2004/Ruski-Report/issues/76) and [internal spectator preview in Simulator](https://github.com/EmilioG2004/Ruski-Report/issues/85). Then [qualify both on a physical iPhone](https://github.com/EmilioG2004/Ruski-Report/issues/65) with GHOST off and on. Keep those results separate from predictive evidence. The preview must be unavailable in Release builds and to public clients. Use an independent, framework-free TypeScript module such as `backend/src/ghost/`. Train offline and ship a versioned set of coefficients. A Pi can evaluate this small arithmetic model without a hosted model service. Measure the actual overhead before enabling it.
 
 1. Read the exact committed projection and its matching live session version. Use the frozen roster, turn and phase plus effective events from `readEffectiveLiveScoringEvents`. Session version and tournament projection version are separate numbers. Never substitute the latest scoring state for an older projection.
 2. Derive the current round’s remaining cups from events since regulation or the last overtime began. Persisted scores accumulate across rounds. Model Redemption using the eligible shooters remaining when known. At Guy2Guy, before the first team is selected, retain the opening estimate. A suggested shooter can be overridden. Suppress the live estimate when the required state is ambiguous.
-3. Compute after commit, outside `PostgresLiveProjectionWriter.publishInTransaction`. Keep the official scorer response independent of predictor availability. Cache by tournament ID, match ID, revision, projection version, model version and rating cutoff. Recompute on Undo, handoff or correction and discard stale jobs. Preserve what users saw at earlier versions.
-4. In a later public API change, offer an optional forecast via a version-pinned companion to `GET /api/v2/matches/:matchId`. Include both public team IDs, complementary probabilities, model version, cutoff, projection version and availability. Apply the same visibility checks as match detail. If the pinned forecast is missing, show the score alone. Never attach another version’s estimate.
+3. Compute after commit, outside `PostgresLiveProjectionWriter.publishInTransaction`. Keep the official scorer response independent of predictor availability. Key a live result by tournament and match IDs, session ID and version, projection version, checkpoint, model version and rating cutoff. Discard stale jobs after Undo, handoff or correction. Keep any recalculation separate from the first issued forecast.
+4. Only after prospective validation, offer an optional public forecast via a version-pinned companion to `GET /api/v2/matches/:matchId`. Include both public team IDs, complementary probabilities, model version, cutoff, projection version and availability. Apply the same visibility checks as match detail. If the pinned forecast is missing, show the score alone. Never attach another version’s estimate.
 5. Under Match Detail → Overview, render a compact card with two percentages, the current or pregame label, and the amount of history available. A later `MatchDetailPanel` can hold the trend. Refresh through `MatchDetailController` and its existing versioned updates. On final, display the official winner and optionally the forecast history. Hide predictions for cancelled games, forfeits, byes, missing scores, unresolved rosters and unqualified historical games.
 
 **Done when** two clients agree on the match and version after reconnect and Undo, delay or failure of GHOST never blocks scoring, and the feature can be disabled independently. Repeat the existing eight-match load test with GHOST off and on. Retain command p95 ≤250 ms, p99 ≤500 ms and spectator tap-to-visible p95 ≤2 seconds.
 
-### 3. Choose the model on future games
+### 3. Compare candidates on earlier games and validate on an untouched tournament
 
-Start with the lead rule and one-variable regression above. Add features one group at a time. Test remaining cups on each side, possession, first or second attempt, phase, and then the frozen pregame estimate. Use an interaction between lead and remaining cups. A two-cup lead near the end should be tested separately from the same lead early on.
+Register one candidate per checkpoint before prospective collection. During development start with the lead rule and one-variable regression above. Add features one group at a time. Test remaining cups on each side, possession, first or second attempt, phase, and then the frozen pregame estimate. Use an interaction between lead and remaining cups. A two-cup lead near the end should be tested separately from the same lead early on.
 
 A second approach predicts individual shot outcomes using pooled player rates, then estimates win probability from the current state using a rules-aware simulator or cached transition table. This can use the larger shot sample while respecting the smaller game sample. Train rare-event rates across players first. Compare this approach with the score-only model before paying for per-shot simulation.
 
 - Split by whole match and time. Keep every shot, Undo and revision of a game in the same fold. Use a later, untouched tournament for the release decision. Average by match so overtime games cannot dominate.
-- Preselect the checkpoints, baselines and primary metric before looking at new results. Compare pregame with 50/50 and simple rating or seed estimates, and compare live models with the strongest lead-only alternative at the same state.
+- Apply [the frozen comparison rules](evaluation-v1.md#score-against-fixed-alternatives) at the same checkpoints. Compare pregame with 50/50 and a simple shooting baseline. Compare live estimates with 50/50 and both lead-only rules.
 - Record Brier score, log loss, calibration by broad probability range, coverage, and uncertainty in paired differences across games and tournaments. Do not count every shot as another independent game. Inspect performance for new players, missing records, replacements and rare phases.
 - Enable public percentages only for states with repeatable improvement, tolerable calibration and no material operational regression. Keep any unsupported states private. The current sample does not justify a neural network or a separate cloud inference deployment.
 
