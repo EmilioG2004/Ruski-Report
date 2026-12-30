@@ -120,6 +120,22 @@ A second approach predicts individual shot outcomes using pooled player rates, t
 3. **Turning points.** With a validated live curve, identify the largest swing, comeback likelihood and the importance of a Redemption shot. Replay corrected events before ranking them. Avoid causal claims about individual players.
 4. **GHOST report card.** Publish historical forecast performance with sample size, coverage and the baseline. Retain issued forecasts separately from recomputed history so the record stays auditable.
 
+## Run the backtest checks
+
+The [GHOST workflow](../../../.github/workflows/ghost.yml) uses synthetic fixtures. From the repository root with Node 22 and Python 3.12, run the offline checks without a workbook, external prototype, credentials, database or server.
+
+```sh
+node --test scripts/ghost/*.test.cjs
+python3.12 -B -m unittest discover -s scripts/ghost -p 'test_*.py'
+```
+
+- [Historical replay](../../../scripts/ghost/historical.cjs) preserves the original archive filters, including the later-shot requirement. Only the historical utility uses worksheet names and aliases. [Metrics](../../../scripts/ghost/metrics.cjs) supplies the shared loss calculations, calibration and regularized lead fit.
+- [Prospective evaluation](../../../scripts/ghost/prospective.cjs) consumes a single match’s already-reduced states and issued forecasts in committed order. Pass checkpoint `0` for Start, `10` or `20` for equal team attempts. `opportunity` has no final result input. `audit` joins the frozen outcome afterward. `summarize` rejects repeated match keys and reports counts, coverage, outcome completeness and losses.
+- Each issued bundle contains a complementary pair for the candidate and each comparator. Use the same stable team order throughout. Comparator order is neutral, fixed shooting or cup-lead rule, then the fitted lead model for live checkpoints. See the [synthetic timelines](../../../scripts/ghost/prospective.test.cjs). The caller supplies the frozen models and verifies the forecast inputs against the registered manifest.
+- [Paired comparison](../../../scripts/ghost/paired.py) takes scored `audit` rows from one tournament, checkpoint and model. It compares each candidate forecast with the same game’s baselines over 10,000 resamples of whole matches. A positive Brier gain favors the candidate. Keep individual rows private. This calculation alone cannot approve a model.
+
+For the backend, see [point-in-time history inputs](history.md). The native scorer remains responsible for shot events and phase transitions. An offline timeline cannot issue live predictions.
+
 ## Reproduce the analysis
 
 The [replay script](../../../scripts/ghost/ghost-replay.cjs) requires Node 22+, a built Ruski Report checkout with backend development dependencies, and a trusted local copy of the reviewed `ruski_bets` snapshot. A checkout of this repository alone is insufficient. The external TypeScript sources and input workbooks are not distributed with this analysis. The script executes selected model code. Node’s `vm` is a loader here, not a security boundary.
@@ -132,6 +148,8 @@ node scripts/ghost/ghost-replay.cjs "$HOME/Downloads/ruski_bets" "$PWD" > /tmp/g
 cmp docs/project-management/ghost/replay-results.json /tmp/ghost-replay.json
 ```
 
-A successful comparison produces no output. The script verifies the reviewed source files and four workbook snapshots by SHA-256, including the partial 2026 workbook under `ruski_bets/public/data` and the completed one under `docs`. It fails on changed inputs. Keep those inputs local and review any changes before updating the pinned hashes.
+The script checks every key and integer count against [the reviewed results](replay-results.json) before printing aggregate JSON. Other numbers must agree to an absolute tolerance of `1e-12`. A mismatch exits nonzero with only the failed stage and guidance. The optional `cmp` is a stricter byte comparison and prints nothing on success.
+
+A local rerun on December 30, 2026 with Node 22 reproduced 59 final results, 56 scorecards, 22 early games, 32 pregame and ten-attempt evaluations, and 31 twenty-attempt evaluations. The complete output was byte-identical, including the pregame GHOST Brier score and log loss of 0.274018 and 0.746584 and the lead-only ten-attempt values of 0.202389 and 0.640587 (rounded here). The script verifies the reviewed source files and four workbook snapshots by SHA-256, including the partial 2026 workbook under `ruski_bets/public/data` and the completed one under `docs`. It fails on changed inputs. Keep those inputs local and review any changes before updating the pinned hashes.
 
 The script uses the backend’s ExcelJS to read cached values, calls the prototype’s rating and simulation functions, and checks winners against the legacy normalizer. It prints only aggregate JSON. It does not load the prototype’s dependencies, start the web app, write to workbooks or query a database. This exercise covers forecast functions with an adapted workbook reader. Browser rendering and manual price adjustments are outside its scope.
