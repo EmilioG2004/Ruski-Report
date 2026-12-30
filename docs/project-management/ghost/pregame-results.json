@@ -1,0 +1,213 @@
+{
+  "version": "ghost-pregame-replay-v1",
+  "scope": "retrospective only",
+  "cutoff": "frozen 22-card partial snapshot",
+  "pool": {
+    "makes": 375,
+    "attempts": 1484
+  },
+  "pooledRate": 0.2526954177897574,
+  "coverage": {
+    "afterSnapshot": 37,
+    "withCards": 34,
+    "compared": 32
+  },
+  "fixedReference": {
+    "trainingGames": 0,
+    "testGames": 32,
+    "slope": 4.054651081081642,
+    "performance": {
+      "neutral": {
+        "n": 32,
+        "brier": 0.25,
+        "logLoss": 0.6931471805599448,
+        "correct": 0,
+        "tied": 32,
+        "weightedGap": 0
+      },
+      "shooting": {
+        "n": 32,
+        "brier": 0.2706250000000001,
+        "logLoss": 0.7350726850905591,
+        "correct": 11,
+        "tied": 6,
+        "weightedGap": 0.20624999999999982
+      },
+      "prototype": {
+        "n": 32,
+        "brier": 0.2740181483680556,
+        "logLoss": 0.7465839860470792,
+        "correct": 14,
+        "tied": 0,
+        "weightedGap": 0.20440104166666664
+      },
+      "pooled": {
+        "n": 32,
+        "brier": 0.25561570375601095,
+        "logLoss": 0.7043381141149387,
+        "correct": 11,
+        "tied": 6,
+        "weightedGap": 0.05806291763586954
+      },
+      "pair": {
+        "n": 32,
+        "brier": 0.25641669226048347,
+        "logLoss": 0.7059331992477269,
+        "correct": 11,
+        "tied": 6,
+        "weightedGap": 0.06100705028670732
+      }
+    },
+    "pairedAgainstNeutralAndShooting": {
+      "prototype": {
+        "n": 32,
+        "meanGains": [
+          -0.024018148368055554,
+          -0.0033931483680555478
+        ],
+        "lowerBound": -0.09059511923611112
+      },
+      "pooled": {
+        "n": 32,
+        "meanGains": [
+          -0.005615703756011003,
+          0.015009296243989001
+        ],
+        "lowerBound": -0.02052052838695111
+      },
+      "pair": {
+        "n": 32,
+        "meanGains": [
+          -0.006416692260483424,
+          0.01420830773951658
+        ],
+        "lowerBound": -0.022950599571656478
+      }
+    },
+    "diagnostics": {
+      "newcomers": {
+        "pooled": {
+          "n": 12,
+          "brier": 0.25503898743011516,
+          "logLoss": 0.703240963671802,
+          "correct": 2,
+          "tied": 6,
+          "weightedGap": 0.06368515361330733
+        },
+        "shooting": {
+          "n": 12,
+          "brier": 0.27166666666666667,
+          "logLoss": 0.7371414381990228,
+          "correct": 2,
+          "tied": 6,
+          "weightedGap": 0.3
+        }
+      },
+      "mixed": "no eligible games",
+      "new_partnership": "no eligible games",
+      "returning_pair": "suppressed",
+      "replacement": "unknown",
+      "uncertain": "unknown"
+    }
+  },
+  "stageSplit": {
+    "trainingGames": 21,
+    "testGames": 11,
+    "slope": -2.4077825788800213,
+    "performance": {
+      "neutral": {
+        "n": 11,
+        "brier": 0.25,
+        "logLoss": 0.6931471805599453,
+        "correct": 0,
+        "tied": 11,
+        "weightedGap": 0.045454545454545456
+      },
+      "shooting": {
+        "n": 11,
+        "brier": 0.2690909090909091,
+        "logLoss": 0.7319884100068076,
+        "correct": 5,
+        "tied": 0,
+        "weightedGap": 0.14545454545454534
+      },
+      "prototype": {
+        "n": 11,
+        "brier": 0.2645867904040404,
+        "logLoss": 0.7176225477196675,
+        "correct": 4,
+        "tied": 0,
+        "weightedGap": 0.3071848484848484
+      },
+      "pooled": {
+        "n": 11,
+        "brier": 0.2488791110973245,
+        "logLoss": 0.6909431112270729,
+        "correct": 6,
+        "tied": 0,
+        "weightedGap": 0.0215020316259987
+      },
+      "pair": {
+        "n": 11,
+        "brier": 0.2486121357895328,
+        "logLoss": 0.69042119413324,
+        "correct": 6,
+        "tied": 0,
+        "weightedGap": 0.018860964664825532
+      }
+    },
+    "pairedAgainstNeutralAndShooting": {
+      "prototype": {
+        "n": 11,
+        "meanGains": [
+          -0.014586790404040399,
+          0.004504118686868699
+        ],
+        "lowerBound": -0.10779933070707069
+      },
+      "pooled": {
+        "n": 11,
+        "meanGains": [
+          0.001120888902675464,
+          0.020211797993584562
+        ],
+        "lowerBound": -0.06048638510456083
+      },
+      "pair": {
+        "n": 11,
+        "meanGains": [
+          0.0013878642104672408,
+          0.02047877330137634
+        ],
+        "lowerBound": -0.06168532760263763
+      }
+    },
+    "diagnostics": {
+      "newcomers": "suppressed",
+      "mixed": "no eligible games",
+      "new_partnership": "no eligible games",
+      "returning_pair": {
+        "pooled": {
+          "n": 11,
+          "brier": 0.2488791110973245,
+          "logLoss": 0.6909431112270729,
+          "correct": 6,
+          "tied": 0,
+          "weightedGap": 0.0215020316259987
+        },
+        "shooting": {
+          "n": 11,
+          "brier": 0.2690909090909091,
+          "logLoss": 0.7319884100068076,
+          "correct": 5,
+          "tied": 0,
+          "weightedGap": 0.14545454545454534
+        }
+      },
+      "replacement": "unknown",
+      "uncertain": "unknown"
+    }
+  },
+  "recency": "unidentified without verified cross-season links",
+  "playoffWeight": "unidentified without unambiguous prior playoff history"
+}

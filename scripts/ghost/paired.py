@@ -45,3 +45,15 @@ def paired_comparison(scored):
         "meanGains": [sum(column) / n for column in zip(*matches)],
         "lowerBound": sorted(draws)[166],
     }
+
+
+if __name__ == "__main__":
+    import json
+    import sys
+
+    try:
+        if sys.version_info[:2] != (3, 12):
+            raise ValueError("Python 3.12 required")
+        print(json.dumps([paired_comparison(group) for group in json.load(sys.stdin)]))
+    except (ValueError, KeyError, TypeError, OverflowError, IndexError):
+        sys.exit("Paired comparison unavailable. Check the runtime and scored bundles.")

@@ -12,8 +12,9 @@ const assert = require('node:assert/strict');
 
 const ghostDir = process.argv[2];
 const reportDir = process.argv[3];
-if (!ghostDir || !reportDir) {
-  console.error('Usage: node ghost-replay.cjs <ruski_bets> <built Ruski Report root>');
+const pregame = process.argv[4] === '--pregame';
+if (!ghostDir || !reportDir || process.argv.length !== (pregame ? 5 : 4)) {
+  console.error('Usage: node ghost-replay.cjs <ruski_bets> <built Ruski Report root> [--pregame]');
   process.exit(2);
 }
 const backend = path.resolve(reportDir, 'backend');
@@ -238,7 +239,15 @@ async function run() {
   stage = 'aggregate comparison with the reviewed replay-results.json';
   const expectedFile = path.resolve(__dirname, '../../docs/project-management/ghost/replay-results.json');
   verifyReplay(output, JSON.parse(fs.readFileSync(expectedFile, 'utf8')));
-  console.log(JSON.stringify(output,null,2));
+  if (pregame) {
+    stage = 'pregame comparison (requires the GHOST backend build and Python 3.12)';
+    const math = require(path.join(backend, 'dist/ghost/pregame'));
+    const report = require('./pregame-archive.cjs').runArchive(math,
+      {initial, sample, snap, allPlayers, name, pair, excluded});
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    console.log(JSON.stringify(output,null,2));
+  }
 }
 run().catch(() => {
   console.error('Replay stopped at ' + stage + '. Check the two paths, compiled backend, original sources and workbook versions.');
