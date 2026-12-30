@@ -6,6 +6,8 @@ Track delivery in [M8](https://github.com/EmilioG2004/Ruski-Report/milestone/8) 
 
 The historical analysis used native live-scoring candidate `130222d` in [PR #67](https://github.com/EmilioG2004/Ruski-Report/pull/67). The [prospective evaluation protocol v1](evaluation-v1.md) defines the separate rules for future games, including newcomers, checkpoint eligibility, baselines and the release criteria.
 
+The [pregame comparison](pregame.md) recommends a neutral reference after a separate 21-game fit and 11-game playoff check. The [committed live state reader](live-state.md) supplies a replayable timeline for testing lead-only estimates. Both remain private development tools.
+
 ## Recommendation
 
 Give GHOST a private trial alongside the next live-scoring build. Start with a measurable question. **After the same number of shots, do player ratings improve our estimate of who wins beyond the cup lead alone?** In this replay the current ratings made a simple live model worse at both tested checkpoints.
@@ -127,6 +129,8 @@ The [GHOST workflow](../../../.github/workflows/ghost.yml) uses synthetic fixtur
 ```sh
 node --test scripts/ghost/*.test.cjs
 python3.12 -B -m unittest discover -s scripts/ghost -p 'test_*.py'
+(cd backend && npm ci --ignore-scripts --no-audit --no-fund && npm run lint && npm run build && npm test -- src/ghost/)
+node --test scripts/ghost/integration/*.test.cjs
 ```
 
 - [Historical replay](../../../scripts/ghost/historical.cjs) preserves the original archive filters, including the later-shot requirement. Only the historical utility uses worksheet names and aliases. [Metrics](../../../scripts/ghost/metrics.cjs) supplies the shared loss calculations, calibration and regularized lead fit.

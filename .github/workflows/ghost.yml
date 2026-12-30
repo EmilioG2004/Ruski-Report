@@ -44,10 +44,12 @@ jobs:
         run: |
           node --test scripts/ghost/*.test.cjs
           python -B -m unittest discover -s scripts/ghost -p 'test_*.py'
-      - name: Type-check, build and test the history adapter
+      - name: Type-check, build and test the GHOST backend
         working-directory: backend
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npm run lint
           npm run build
-          npm test -- --runTestsByPath src/ghost/history.spec.ts
+          npm test -- src/ghost/
+      - name: Check pregame evaluation against the compiled backend
+        run: node --test scripts/ghost/integration/*.test.cjs
