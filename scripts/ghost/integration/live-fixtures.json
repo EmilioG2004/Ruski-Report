@@ -1,0 +1,14 @@
+{
+  "version": "ghost-live-lead-v1",
+  "protocol": "ghost-eval-v1",
+  "scope": "synthetic regulation",
+  "columns": ["neutral", "leader60", "lead"],
+  "cases": [
+    {"checkpoint": 10, "cups": [3, 3], "expectedA": [0.5, 0.5, 0.5]},
+    {"checkpoint": 10, "cups": [6, 5], "expectedA": [0.5, 0.6, 0.6611934358326129]},
+    {"checkpoint": 10, "cups": [4, 6], "expectedA": [0.5, 0.4, 0.20796526101808133]},
+    {"checkpoint": 20, "cups": [6, 5], "expectedA": [0.5, 0.6, 0.6352121103004129]},
+    {"checkpoint": 20, "cups": [8, 6], "expectedA": [0.5, 0.6, 0.7519959439282794]},
+    {"checkpoint": 20, "cups": [6, 6], "expectedA": [0.5, 0.5, 0.5]}
+  ]
+}

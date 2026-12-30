@@ -1,0 +1,402 @@
+{
+  "version": "ghost-live-replay-v1",
+  "baseline": "ghost-live-lead-v1",
+  "scope": "retrospective only, legacy later-shot filter, no verified turn or phase",
+  "coverage": {
+    "early": 22,
+    "afterSnapshot": 37,
+    "matched": 32,
+    "pods": 21,
+    "playoffs": 11
+  },
+  "checkpoints": {
+    "10": {
+      "slope": 0.6686171008933429,
+      "snapshot": {
+        "training": 22,
+        "tested": 32,
+        "coverage": 1,
+        "coefficients": {
+          "remaining": 0.11923930667623703,
+          "interaction": 0.25192031730297304,
+          "possession": null,
+          "shot": null,
+          "phaseLead": null,
+          "fullBlend": 1
+        },
+        "performance": {
+          "neutral": {
+            "n": 32,
+            "brier": 0.25,
+            "logLoss": 0.6931471805599448,
+            "weightedGap": 0,
+            "correct": 0,
+            "tied": 32
+          },
+          "leader60": {
+            "n": 32,
+            "brier": 0.21375000000000008,
+            "logLoss": 0.61975993610638,
+            "weightedGap": 0.14375000000000016,
+            "correct": 19,
+            "tied": 8
+          },
+          "lead": {
+            "n": 32,
+            "brier": 0.20238901928143654,
+            "logLoss": 0.6405865111388576,
+            "weightedGap": 0.05462691381040352,
+            "correct": 19,
+            "tied": 8
+          },
+          "remaining": {
+            "n": 32,
+            "brier": 0.20228093387168514,
+            "logLoss": 0.6442434257557467,
+            "weightedGap": 0.05581115042684226,
+            "correct": 19,
+            "tied": 8
+          },
+          "interaction": {
+            "n": 32,
+            "brier": 0.20202809969322005,
+            "logLoss": 0.6641886954292157,
+            "weightedGap": 0.05972256356091507,
+            "correct": 19,
+            "tied": 8
+          },
+          "fullBlend": {
+            "n": 32,
+            "brier": 0.23804021541059717,
+            "logLoss": 0.7043035687373369,
+            "weightedGap": 0.16680406489602845,
+            "correct": 19,
+            "tied": 0
+          }
+        },
+        "paired": {
+          "lead": {
+            "n": 32,
+            "meanGains": [
+              0.047610980718563393,
+              0.01136098071856341
+            ],
+            "lowerBound": -0.058861818693944835,
+            "worstGainOmittingOneTeam": -0.001554204114278033
+          },
+          "remaining": {
+            "n": 32,
+            "meanGains": [
+              0.04771906612831492,
+              0.011469066128314939,
+              0.00010808540975152731
+            ],
+            "lowerBound": -0.05989861755126315,
+            "worstGainOmittingOneTeam": -0.001583739161351454
+          },
+          "interaction": {
+            "n": 32,
+            "meanGains": [
+              0.04797190030677989,
+              0.011721900306779906,
+              0.000360919588216493
+            ],
+            "lowerBound": -0.0638415807013554,
+            "worstGainOmittingOneTeam": -0.0018433878653918616
+          },
+          "fullBlend": {
+            "n": 32,
+            "meanGains": [
+              0.011959784589402863,
+              -0.024290215410597123,
+              -0.03565119612916053
+            ],
+            "lowerBound": -0.10631522990957858,
+            "worstGainOmittingOneTeam": -0.047361460897562525
+          }
+        }
+      },
+      "playoffs": {
+        "weightTraining": 21,
+        "tested": 11,
+        "coverage": 1,
+        "learnedBlend": -0.1019114536681123,
+        "performance": {
+          "neutral": {
+            "n": 11,
+            "brier": 0.25,
+            "logLoss": 0.6931471805599453,
+            "weightedGap": 0.045454545454545456,
+            "correct": 0,
+            "tied": 11
+          },
+          "leader60": {
+            "n": 11,
+            "brier": 0.24727272727272728,
+            "logLoss": 0.6877057648114735,
+            "weightedGap": 0.0181818181818182,
+            "correct": 4,
+            "tied": 4
+          },
+          "lead": {
+            "n": 11,
+            "brier": 0.28416623161673765,
+            "logLoss": 0.8241601396871473,
+            "weightedGap": 0.14588905778172523,
+            "correct": 4,
+            "tied": 4
+          },
+          "fullBlend": {
+            "n": 11,
+            "brier": 0.2860761597142456,
+            "logLoss": 0.876284831799909,
+            "weightedGap": 0.3127500605267039,
+            "correct": 5,
+            "tied": 0
+          },
+          "learnedBlend": {
+            "n": 11,
+            "brier": 0.2865286091335575,
+            "logLoss": 0.825201052261652,
+            "weightedGap": 0.22708767158094426,
+            "correct": 7,
+            "tied": 0
+          }
+        },
+        "paired": {
+          "lead": {
+            "n": 11,
+            "meanGains": [
+              -0.034166231616737645,
+              -0.03689350434401036
+            ],
+            "lowerBound": -0.21062923494652247,
+            "worstGainOmittingOneTeam": null
+          },
+          "fullBlend": {
+            "n": 11,
+            "meanGains": [
+              -0.03607615971424565,
+              -0.03880343244151837,
+              -0.0019099280975080088
+            ],
+            "lowerBound": -0.23496280119987079,
+            "worstGainOmittingOneTeam": null
+          },
+          "learnedBlend": {
+            "n": 11,
+            "meanGains": [
+              -0.03652860913355744,
+              -0.03925588186083016,
+              -0.0023623775168197954
+            ],
+            "lowerBound": -0.2114299688403739,
+            "worstGainOmittingOneTeam": null
+          },
+          "learnedBlendVsFullBlend": {
+            "n": 11,
+            "meanGains": [
+              -0.0004524494193117838
+            ],
+            "lowerBound": -0.09515087708517765,
+            "worstGainOmittingOneTeam": null
+          }
+        }
+      }
+    },
+    "20": {
+      "slope": 0.5546429145318775,
+      "snapshot": {
+        "training": 19,
+        "tested": 31,
+        "coverage": 0.96875,
+        "coefficients": {
+          "remaining": 0.11169164178356591,
+          "interaction": 0.049387009440684845,
+          "possession": null,
+          "shot": null,
+          "phaseLead": null,
+          "fullBlend": 1
+        },
+        "performance": {
+          "neutral": {
+            "n": 31,
+            "brier": 0.25,
+            "logLoss": 0.6931471805599448,
+            "weightedGap": 0.016129032258064516,
+            "correct": 0,
+            "tied": 31
+          },
+          "leader60": {
+            "n": 31,
+            "brier": 0.23193548387096782,
+            "logLoss": 0.6566311644893129,
+            "weightedGap": 0.06774193548387113,
+            "correct": 16,
+            "tied": 7
+          },
+          "lead": {
+            "n": 31,
+            "brier": 0.21672851391199927,
+            "logLoss": 0.616180071774284,
+            "weightedGap": 0.06957584058369072,
+            "correct": 16,
+            "tied": 7
+          },
+          "remaining": {
+            "n": 31,
+            "brier": 0.21750842458545708,
+            "logLoss": 0.618053043161578,
+            "weightedGap": 0.07490932530705674,
+            "correct": 16,
+            "tied": 7
+          },
+          "interaction": {
+            "n": 31,
+            "brier": 0.21782607960834643,
+            "logLoss": 0.6187906616922279,
+            "weightedGap": 0.07619714770500823,
+            "correct": 16,
+            "tied": 7
+          },
+          "fullBlend": {
+            "n": 31,
+            "brier": 0.23999573368397425,
+            "logLoss": 0.6992266545018756,
+            "weightedGap": 0.1853904444091068,
+            "correct": 17,
+            "tied": 0
+          }
+        },
+        "paired": {
+          "lead": {
+            "n": 31,
+            "meanGains": [
+              0.033271486088000755,
+              0.01520696995896851
+            ],
+            "lowerBound": -0.04001307071285665,
+            "worstGainOmittingOneTeam": 0.004866482955908892
+          },
+          "remaining": {
+            "n": 31,
+            "meanGains": [
+              0.03249157541454289,
+              0.014427059285510642,
+              -0.0007799106734578683
+            ],
+            "lowerBound": -0.042756774188100775,
+            "worstGainOmittingOneTeam": -0.001190731356991519
+          },
+          "interaction": {
+            "n": 31,
+            "meanGains": [
+              0.03217392039165357,
+              0.014109404262621323,
+              -0.0010975656963471863
+            ],
+            "lowerBound": -0.04361289003780115,
+            "worstGainOmittingOneTeam": -0.001622480322523621
+          },
+          "fullBlend": {
+            "n": 31,
+            "meanGains": [
+              0.010004266316025783,
+              -0.008060249813006463,
+              -0.023267219771974972
+            ],
+            "lowerBound": -0.09171490632908777,
+            "worstGainOmittingOneTeam": -0.036127312415451786
+          }
+        }
+      },
+      "playoffs": {
+        "weightTraining": 20,
+        "tested": 11,
+        "coverage": 1,
+        "learnedBlend": -0.26747381538331194,
+        "performance": {
+          "neutral": {
+            "n": 11,
+            "brier": 0.25,
+            "logLoss": 0.6931471805599453,
+            "weightedGap": 0.045454545454545456,
+            "correct": 0,
+            "tied": 11
+          },
+          "leader60": {
+            "n": 11,
+            "brier": 0.1945454545454546,
+            "logLoss": 0.5808354621019973,
+            "weightedGap": 0.23636363636363641,
+            "correct": 8,
+            "tied": 2
+          },
+          "lead": {
+            "n": 11,
+            "brier": 0.17389907896636936,
+            "logLoss": 0.5414352183775647,
+            "weightedGap": 0.13503977299746642,
+            "correct": 8,
+            "tied": 2
+          },
+          "fullBlend": {
+            "n": 11,
+            "brier": 0.1863759998619888,
+            "logLoss": 0.5921115236287238,
+            "weightedGap": 0.20207975019393565,
+            "correct": 7,
+            "tied": 0
+          },
+          "learnedBlend": {
+            "n": 11,
+            "brier": 0.17978489190037505,
+            "logLoss": 0.5461552432406546,
+            "weightedGap": 0.2879489487538331,
+            "correct": 10,
+            "tied": 0
+          }
+        },
+        "paired": {
+          "lead": {
+            "n": 11,
+            "meanGains": [
+              0.07610092103363068,
+              0.02064637557908525
+            ],
+            "lowerBound": -0.07012387969137324,
+            "worstGainOmittingOneTeam": null
+          },
+          "fullBlend": {
+            "n": 11,
+            "meanGains": [
+              0.0636240001380112,
+              0.00816945468346577,
+              -0.012476920895619477
+            ],
+            "lowerBound": -0.12175990283397765,
+            "worstGainOmittingOneTeam": null
+          },
+          "learnedBlend": {
+            "n": 11,
+            "meanGains": [
+              0.07021510809962493,
+              0.014760562645079507,
+              -0.005885812934005744
+            ],
+            "lowerBound": -0.06743936153231994,
+            "worstGainOmittingOneTeam": null
+          },
+          "learnedBlendVsFullBlend": {
+            "n": 11,
+            "meanGains": [
+              0.0065911079616137345
+            ],
+            "lowerBound": -0.07072264257664443,
+            "worstGainOmittingOneTeam": null
+          }
+        }
+      }
+    }
+  }
+}

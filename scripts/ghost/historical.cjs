@@ -5,7 +5,7 @@ const {sum} = require('./metrics.cjs');
 // Retrospective sample only. Requiring a later shot by each side uses future
 // information and must never determine whether to issue a live prediction.
 // A special miss is still one attempt. A standalone Vom is not a shot.
-function checkpoint(card, k) {
+function checkpointDetail(card, k) {
   if (!card?.game) return null;
   const shots = card.game.sides.map(side => side.shotRows.map(row => row.eventFlags)
     .filter(e => e.make || e.miss || e.tri || e.di || e.guy || e['splash-out'])
@@ -14,7 +14,12 @@ function checkpoint(card, k) {
   const cups = shots.map(s => sum(s.slice(0, k)));
   const final = shots.map(sum);
   if (Math.max(...cups) >= 10 || final[0] === final[1]) return null;
-  return {x: cups[0] - cups[1], y: Number(final[0] > final[1])};
+  return {cups, x: cups[0] - cups[1], y: Number(final[0] > final[1])};
+}
+
+function checkpoint(card, k) {
+  const detail = checkpointDetail(card, k);
+  return detail && {x: detail.x, y: detail.y};
 }
 
 // The pinned archive lacks stable cross-workbook IDs. These conservative
@@ -66,4 +71,4 @@ function verifyReplay(actual, expected) {
   }
 }
 
-module.exports = {checkpoint, historicalSample, historicalRosters, verifyReplay};
+module.exports = {checkpoint, checkpointDetail, historicalSample, historicalRosters, verifyReplay};

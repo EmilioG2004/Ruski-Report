@@ -6,10 +6,12 @@ import {
   applyLiveScoringAction, createLiveScoringState, LiveScoringStartRoster, LiveScoringUndoFrame
 } from "../../tournament-engine/scoring/live";
 import type { LiveScoringAction } from "../../tournament-engine/scoring/live-action";
+import { liveBaselines } from "./baseline";
 import { GhostCommittedCommand, GhostLiveInput, readGhostLiveState } from "./reader";
 
 // Exercise the actual offline boundary audit rather than duplicating its rules.
 const { opportunity } = require("../../../../scripts/ghost/prospective.cjs");
+const { nativeObservation } = require("../../../../scripts/ghost/live.cjs");
 
 function id(n: number) {
   return `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -262,9 +264,13 @@ describe("readGhostLiveState", () => {
     expect(state).toMatchObject({ attempts: [10, 10], cups: [0, 1] });
     expect(read(original)).toEqual(first);
     expect(readGhostLiveState({ ...original, effectiveEvents: undone.effectiveEvents }).available).toBe(false);
+    const originalRead = liveBaselines(first, 10);
+    if (!originalRead.available) throw new Error(originalRead.reason);
+    expect(liveBaselines({ available: true, state, timeline }, 10))
+      .toEqual({ available: false, reason: "expired" });
     const issued = {
       kind: "forecast", checkpoint: 10, triggerId: first.state.commandId, candidate: [0.62, 0.38],
-      baselines: [[0.5, 0.5], [0.5, 0.5], [0.5, 0.5]]
+      baselines: originalRead.baselines
     };
     expect(opportunity(10, [...first.timeline, issued, ...timeline.slice(first.timeline.length)]))
       .toMatchObject({ status: "issued", p: 0.62 });
@@ -277,7 +283,11 @@ describe("readGhostLiveState", () => {
     for (let i = 0; i < 11; i++) g.miss(b1);
     for (let i = 0; i < 20; i++) g.miss(a2);
     for (let i = 11; i < 20; i++) g.miss(b2);
-    const { timeline, state } = read(g.pin());
+    const current = read(g.pin());
+    const { timeline, state } = current;
+    expect(liveBaselines(current, 10)).toEqual({ available: false, reason: "skipped" });
+    const atTwenty = liveBaselines(current, 20);
+    if (!atTwenty.available) throw new Error(atTwenty.reason);
     const forecast = {
       kind: "forecast", candidate: [0.5, 0.5], baselines: [[0.5, 0.5], [0.5, 0.5]]
     };
@@ -287,7 +297,7 @@ describe("readGhostLiveState", () => {
     expect(opportunity(10, timeline)).toEqual({ status: "skipped" });
     expect(opportunity(20, [...timeline, {
       ...forecast, checkpoint: 20, triggerId: state.commandId,
-      baselines: [...forecast.baselines, [0.5, 0.5]]
+      baselines: atTwenty.baselines
     }])).toMatchObject({ status: "issued" });
   });
 
@@ -364,5 +374,91 @@ describe("readGhostLiveState", () => {
       }] }
     ];
     for (const bad of invalid) expect(readGhostLiveState(bad).available).toBe(false);
+  });
+});
+
+describe("liveBaselines with pinned M7 commands", () => {
+  it.each([10, 20] as const)("uses the current %i-each shot without seeing a later event", k => {
+    const g = game();
+    g.normal();
+    for (let i = 1; i < k; i++) { g.miss(a1); g.miss(b2); }
+    g.play({ kind: "shot", playerId: a2, outcome: "miss", classification: "di" });
+    g.play({ kind: "vom", playerId: b2 });
+    expect(liveBaselines(read(g.pin()), k)).toEqual({ available: false, reason: "unreached" });
+    g.makes(b1, 1);
+    const input = g.pin();
+    const current = read(input);
+    freeze(current);
+    const result = liveBaselines(current, k);
+    if (!result.available) throw new Error(result.reason);
+    expect(result).toMatchObject({
+      modelVersion: "ghost-live-lead-v1", checkpoint: k, tournamentId, matchId,
+      teamIds: [a.teamId, b.teamId], sessionId, sessionVersion: input.session.version,
+      projectionVersion: input.projection.projectionVersion, triggerId: current.state.commandId
+    });
+    expect(current.state.turn?.teamId).toBe(b.teamId);
+    const replay = nativeObservation({ liveBaselines }, current, k);
+    expect(replay.observation).toEqual({
+      cups: [2, 1], remainingCups: [8, 9], phase: "normal", turnSide: -1, shotInTurn: 1
+    });
+    expect(replay.baselines).toEqual(result.baselines);
+    const [neutral, fixed, fitted] = result.baselines;
+    expect(neutral).toEqual([0.5, 0.5]);
+    expect(fixed).toEqual([0.6, 0.4]);
+    expect(fitted[0]).toBeCloseTo(k === 10 ? 0.6611934358 : 0.6352121103, 9);
+    expect(opportunity(k, [...current.timeline, {
+      ...result, kind: "forecast", candidate: [0.65, 0.35]
+    }])).toMatchObject({ status: "issued", baselines: [0.5, 0.6, fitted[0]] });
+    expect(liveBaselines(read({ ...input, commands: [...input.commands, input.commands.at(-1)!] }), k))
+      .toEqual(result);
+    g.play({ kind: "finalize" });
+    expect(liveBaselines(read(g.pin()), k)).toEqual({ available: false, reason: "expired" });
+    expect(nativeObservation({ liveBaselines }, read(g.pin()), k).available).toBe(false);
+  });
+
+  it("keeps a skipped crossing closed when Undo brings a team back to ten", () => {
+    const g = game();
+    g.normal();
+    for (let i = 0; i < 11; i++) g.miss(a1);
+    g.undo();
+    for (let i = 0; i < 10; i++) g.miss(b1);
+    const current = read(g.pin());
+    expect(current.state.attempts).toEqual([10, 10]);
+    expect(liveBaselines(current, 10)).toEqual({ available: false, reason: "skipped" });
+  });
+
+  it("keeps a cleared rack ineligible through Undo, Redemption and overtime", () => {
+    const g = game();
+    g.normal();
+    g.makes(a1, 9);
+    for (let i = 0; i < 10; i++) g.miss(b2);
+    g.makes(a2, 1);
+    const excluded = { available: false, reason: "unsupported_state" };
+    expect(liveBaselines(read(g.pin()), 10)).toEqual(excluded);
+    g.undo();
+    g.miss(a1);
+    const recrossed = read(g.pin());
+    expect(recrossed.state.cups).toEqual([9, 0]);
+    expect(liveBaselines(recrossed, 10)).toEqual(excluded);
+    g.makes(a2, 1);
+    g.redemption();
+    g.makes(b1, 10);
+    g.overtime();
+    for (let i = 11; i < 20; i++) g.miss(a1);
+    const overtime = read(g.pin());
+    expect(overtime.state).toMatchObject({ phase: "overtime", attempts: [20, 20] });
+    expect(liveBaselines(overtime, 20)).toEqual(excluded);
+  });
+
+  it("rejects an unavailable read, an unsupported checkpoint and an incomplete timeline", () => {
+    const g = game();
+    const start = g.pin();
+    g.normal();
+    const current = read(g.pin());
+    const stale = readGhostLiveState({ ...start, session: g.pin().session });
+    expect(liveBaselines(stale, 10)).toEqual({ available: false, reason: "version_mismatch" });
+    expect(liveBaselines(current, 0 as 10)).toEqual({ available: false, reason: "unsupported_checkpoint" });
+    expect(liveBaselines({ ...current, timeline: current.timeline.slice(1) }, 10))
+      .toEqual({ available: false, reason: "inconsistent_timeline" });
   });
 });

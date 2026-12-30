@@ -51,5 +51,5 @@ jobs:
           npm run lint
           npm run build
           npm test -- src/ghost/
-      - name: Check pregame evaluation against the compiled backend
+      - name: Check pregame and live evaluation against the compiled backend
         run: node --test scripts/ghost/integration/*.test.cjs

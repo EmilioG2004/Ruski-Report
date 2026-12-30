@@ -14,6 +14,17 @@ def paired_comparison(scored):
     A positive gain favors the candidate. Sample the same matches for every
     comparator. Keep the registered tournament, checkpoint and model fixed.
     """
+    return _compare(scored)
+
+
+def live_diagnostic(scored, kind):
+    """Development only. Compare lead to two rules or one blend to another."""
+    if kind not in ("lead", "blend"):
+        raise ValueError("Unknown development comparison")
+    return _compare(scored, 2 if kind == "lead" else 1)
+
+
+def _compare(scored, diagnostic_width=None):
     if not scored:
         raise ValueError("No scored matches")
     tournament = scored[0]["tournamentId"]
@@ -21,6 +32,10 @@ def paired_comparison(scored):
     if not tournament or checkpoint not in (0, 10, 20):
         raise ValueError("Invalid tournament or checkpoint")
     width = 2 if checkpoint == 0 else 3
+    if diagnostic_width is not None:
+        if checkpoint == 0:
+            raise ValueError("Expected a live checkpoint")
+        width = diagnostic_width
     gains = {}
     for row in scored:
         match = row["matchId"]
@@ -54,6 +69,10 @@ if __name__ == "__main__":
     try:
         if sys.version_info[:2] != (3, 12):
             raise ValueError("Python 3.12 required")
-        print(json.dumps([paired_comparison(group) for group in json.load(sys.stdin)]))
+        print(json.dumps([
+            live_diagnostic(group["rows"], group["diagnostic"])
+            if isinstance(group, dict) else paired_comparison(group)
+            for group in json.load(sys.stdin)
+        ]))
     except (ValueError, KeyError, TypeError, OverflowError, IndexError):
         sys.exit("Paired comparison unavailable. Check the runtime and scored bundles.")

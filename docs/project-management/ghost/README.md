@@ -6,7 +6,7 @@ Track delivery in [M8](https://github.com/EmilioG2004/Ruski-Report/milestone/8) 
 
 The historical analysis used native live-scoring candidate `130222d` in [PR #67](https://github.com/EmilioG2004/Ruski-Report/pull/67). The [prospective evaluation protocol v1](evaluation-v1.md) defines the separate rules for future games, including newcomers, checkpoint eligibility, baselines and the release criteria.
 
-The [pregame comparison](pregame.md) recommends a neutral reference after a separate 21-game fit and 11-game playoff check. The [committed live state reader](live-state.md) supplies a replayable timeline for testing lead-only estimates. Both remain private development tools.
+The [pregame comparison](pregame.md) recommends a neutral reference after a separate 21-game fit and 11-game playoff check. The [live benchmark](live-benchmark.md) recommends using cup lead alone for the private preview. The [committed live state reader](live-state.md) supplies the exact command timeline for these development tools.
 
 ## Recommendation
 

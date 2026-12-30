@@ -1,6 +1,6 @@
 import unittest
 
-from paired import paired_comparison
+from paired import live_diagnostic, paired_comparison
 
 
 def sample():
@@ -36,6 +36,22 @@ class PairedTests(unittest.TestCase):
         for row in rows:
             row.update(checkpoint=0, p=0.5, baselines=[0.5, 0.5])
         self.assertEqual(paired_comparison(rows)["lowerBound"], 0.0)
+
+    def test_live_diagnostics_cannot_relax_protocol_width(self):
+        rows = sample()
+        for row in rows:
+            row["p"] = row["baselines"].pop()
+        with self.assertRaises(ValueError):
+            paired_comparison(rows)
+        self.assertAlmostEqual(live_diagnostic(rows, "lead")["lowerBound"], 0.0357375)
+        for kind in ("blend", "unknown"):
+            with self.assertRaises(ValueError):
+                live_diagnostic(rows, kind)
+        for row in rows:
+            row["checkpoint"] = 0
+        with self.assertRaises(ValueError):
+            live_diagnostic(rows, "lead")
+        self.assertEqual(paired_comparison(rows)["n"], len(rows))
 
     def test_a_match_must_be_unique_scored_and_from_the_same_trial(self):
         rows = sample()
