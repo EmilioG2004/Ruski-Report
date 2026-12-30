@@ -1,0 +1,53 @@
+name: GHOST checks
+
+on:
+  push:
+    paths:
+      - ".github/workflows/ghost.yml"
+      - "scripts/ghost/**"
+      - "backend/src/ghost/**"
+      - "backend/src/tournament-engine/**"
+      - "backend/package*.json"
+      - "backend/tsconfig*.json"
+      - "backend/jest.config.js"
+  pull_request:
+    paths:
+      - ".github/workflows/ghost.yml"
+      - "scripts/ghost/**"
+      - "backend/src/ghost/**"
+      - "backend/src/tournament-engine/**"
+      - "backend/package*.json"
+      - "backend/tsconfig*.json"
+      - "backend/jest.config.js"
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            backend
+            scripts/ghost
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Historical and prospective checks with synthetic fixtures
+        run: |
+          node --test scripts/ghost/*.test.cjs
+          python -B -m unittest discover -s scripts/ghost -p 'test_*.py'
+      - name: Type-check, build and test the history adapter
+        working-directory: backend
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run lint
+          npm run build
+          npm test -- --runTestsByPath src/ghost/history.spec.ts

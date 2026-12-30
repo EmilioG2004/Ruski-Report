@@ -9,6 +9,7 @@ Use this folder for planning, scope control, delivery tracking, and project deci
 - [Roadmap](roadmap.md)
 - [Milestones](milestones.md)
 - [Backlog](backlog.md)
+- [GHOST analysis and release proposal](ghost/README.md)
 - [App Store release checklist](release-checklist.md)
 - [Release qualification](release-qualification.md)
 - [Release qualification evidence](release-qualification-evidence.md)
