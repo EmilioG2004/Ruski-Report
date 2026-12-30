@@ -41,9 +41,9 @@ const years = [
   [2026, '2026 Ruski Stat Sheet.xlsx']
 ];
 let stage = 'setup';
-const sum = numbers => numbers.reduce((s, x) => s + x, 0);
+const {sum, fit, logistic, fixedLeader, evaluate} = require('./metrics.cjs');
+const {checkpoint, historicalSample, verifyReplay, historicalRosters} = require('./historical.cjs');
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
-const logistic = x => 1 / (1 + Math.exp(-x));
 const logit = p => Math.log(p / (1 - p));
 
 // Load just the reviewed model, its parsers, and the record-merging helpers.
@@ -122,47 +122,6 @@ async function loadYear(Excel, parser, year, buffer) {
   };
 }
 
-// Retrospective sample only. Requiring a later shot by each side uses future
-// information and must never determine whether to issue a live prediction.
-// A special miss is still one attempt. A standalone Vom is not a shot.
-function checkpoint(card, k) {
-  const shots = card.game.sides.map(side => side.shotRows.map(row => row.eventFlags)
-    .filter(e => e.make || e.miss || e.tri || e.di || e.guy || e['splash-out'])
-    .map(e => e.make ? 1 : e.di ? 2 : e.tri ? 3 : 0));
-  if (shots.some(s => s.length <= k)) return null;
-  const cups = shots.map(s => sum(s.slice(0, k)));
-  const final = shots.map(sum);
-  if (Math.max(...cups) >= 10 || final[0] === final[1]) return null;
-  return {x: cups[0] - cups[1], y: Number(final[0] > final[1])};
-}
-// Fit one logistic coefficient, no intercept, unit L2 penalty. Team swapping
-// negates the lead, so a tied score always gives a probability of 0.5.
-function fit(rows) {
-  let b = 0;
-  for (let i = 0; i < 25; i++) {
-    let gradient = -b, curvature = 1;
-    for (const {x, y} of rows) {
-      const p = logistic(b * x);
-      gradient += x * (y - p);
-      curvature += x * x * p * (1 - p);
-    }
-    b += gradient / curvature;
-  }
-  return b;
-}
-function evaluate(rows) {
-  assert(rows.length);
-  const n = rows.length;
-  for (const {p, y} of rows) assert(p > 0 && p < 1 && (y === 1 || y === 0));
-  return {
-    n,
-    correct: rows.filter(({p,y}) => p !== 0.5 && (p > 0.5) === !!y).length,
-    tied: rows.filter(({p}) => p === 0.5).length,
-    brier: sum(rows.map(({p,y}) => (p - y) ** 2)) / n,
-    logLoss: -sum(rows.map(({p,y}) => Math.log(y ? p : 1-p))) / n,
-    averageFavorite: sum(rows.map(({p}) => Math.max(p,1-p))) / n
-  };
-}
 async function run() {
   const Excel = require(path.join(backend, 'node_modules/exceljs'));
   const ts = require(path.join(backend, 'node_modules/typescript'));
@@ -172,8 +131,7 @@ async function run() {
   const {aliases, teams, simulation, parser, loader} = getModel(ts);
   const name = aliases.toCanonicalAliasName;
   const pair = aliases.buildTeamKey;
-  const rosters = sheet => sheet.game.sides.map(s => s.players.map(p => name(p.name)));
-  const opponents = sheet => rosters(sheet).map(pair).sort().join('::');
+  const {opponents} = historicalRosters(name, pair);
   const dataFile = f => path.join(ghostDir, 'public/data', f);
   stage = 'workbook checksums';
   const inputs = new Map(years.map(([, f]) => [f, readSnapshot(dataFile(f), inputHashes[f])]));
@@ -202,7 +160,6 @@ async function run() {
   const initialPairs = new Set(initial.map(opponents));
   assert.equal(initialPairs.size, initial.length);
   const sheetMap = new Map(complete.map(s => [s.name, s]));
-  const initialNames = new Set(initial.map(s => s.name));
   const attempts = new Map();
   for (const s of initial) {
     assert.equal(s.game.status, 'FINAL');
@@ -226,23 +183,10 @@ async function run() {
     assert.equal(row.misses,actual[1]);
   }
   stage = 'match and roster checks';
-  const byTeam = new Map(snap.tournament.teams.map(t => [t.id,pair(t.players.map(p => name(p.displayName)))]));
-  const sample = [], excluded = {noCard:0, overlap:0, repeatedPairing:0, roster:0};
-  for (const match of snap.matches) {
-    const sheet = sheetMap.get(match.metadata?.sourceSheetName);
-    if (!sheet) {excluded.noCard++; continue;}
-    if (initialNames.has(sheet.name)) {excluded.overlap++; continue;}
-    if (initialPairs.has(opponents(sheet))) {excluded.repeatedPairing++; continue;}
-    const players = rosters(sheet);
-    if (players.some((lineup, i) => pair(lineup) !== byTeam.get(match.participants[i].teamId) ||
-        lineup.some(p => !ghost.playerProfiles[p]))) {excluded.roster++; continue;}
-    assert.equal(match.status, 'final');
-    const winner = match.participants.findIndex(p => p.teamId === match.score.winnerTeamId);
-    assert(winner === 0 || winner === 1);
-    const y = Number(winner === 0);
-    assert.equal(y, checkpoint(sheet,10).y);
-    sample.push({sheet, players, y, ids: match.participants.map(p => p.teamId)});
-  }
+  const {sample, excluded} = historicalSample({
+    matches: snap.matches, teams: snap.tournament.teams, sheetMap, initial,
+    profiles: ghost.playerProfiles, name, pair
+  });
   assert.equal(sample.length,32);
   stage = 'pregame replay';
   const neutral = sample.map(({y}) => ({y,p:0.5}));
@@ -287,10 +231,13 @@ async function run() {
       training:training.length, beta, lead,
       // Exploratory fixed alternatives. No held-out outcomes go into the fit.
       leadPlusPregame:forecast(r => logistic(beta * r.x + logit(r.pregame))),
-      leader60:forecast(r => r.x === 0 ? 0.5 : r.x > 0 ? 0.6 : 0.4),
+      leader60:forecast(r => fixedLeader(r.x)),
       pregame:forecast(r => r.pregame)
     };
   }
+  stage = 'aggregate comparison with the reviewed replay-results.json';
+  const expectedFile = path.resolve(__dirname, '../../docs/project-management/ghost/replay-results.json');
+  verifyReplay(output, JSON.parse(fs.readFileSync(expectedFile, 'utf8')));
   console.log(JSON.stringify(output,null,2));
 }
 run().catch(() => {

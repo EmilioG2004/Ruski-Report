@@ -1,0 +1,47 @@
+"""Offline paired Brier comparison for ghost-eval-v1. Python 3.12 stdlib only."""
+
+from math import isfinite
+from random import Random
+
+
+def _probability(p):
+    return type(p) in (int, float) and isfinite(p) and 0 <= p <= 1
+
+
+def paired_comparison(scored):
+    """Consume the privately held scored rows from prospective.cjs audit().
+
+    A positive gain favors the candidate. Sample the same matches for every
+    comparator. Keep the registered tournament, checkpoint and model fixed.
+    """
+    if not scored:
+        raise ValueError("No scored matches")
+    tournament = scored[0]["tournamentId"]
+    checkpoint = scored[0]["checkpoint"]
+    if not tournament or checkpoint not in (0, 10, 20):
+        raise ValueError("Invalid tournament or checkpoint")
+    width = 2 if checkpoint == 0 else 3
+    gains = {}
+    for row in scored:
+        match = row["matchId"]
+        if row["tournamentId"] != tournament or row["checkpoint"] != checkpoint:
+            raise ValueError("A single tournament and checkpoint are required")
+        if not match or match in gains:
+            raise ValueError("Missing or duplicate match ID")
+        p, y, baselines = row["p"], row["y"], row["baselines"]
+        if (row["status"] != "scored" or y not in (0, 1) or len(baselines) != width
+                or not all(map(_probability, [p, *baselines]))):
+            raise ValueError("Invalid scored bundle")
+        gains[match] = tuple((b - y) ** 2 - (p - y) ** 2 for b in baselines)
+    matches = [gains[key] for key in sorted(gains)]
+    n = len(matches)
+    rng = Random(69)
+    draws = []
+    for _ in range(10_000):
+        sampled = [matches[rng.randrange(n)] for _ in range(n)]
+        draws.append(min(sum(column) / n for column in zip(*sampled)))
+    return {
+        "n": n,
+        "meanGains": [sum(column) / n for column in zip(*matches)],
+        "lowerBound": sorted(draws)[166],
+    }
