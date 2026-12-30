@@ -10,6 +10,27 @@ import {
 } from "../../domain";
 import { CanonicalScorecardStatus } from "../schema";
 
+export interface CanonicalWorkbookRowProvenance {
+  readonly shotOccurrenceId?: string;
+  readonly vomOccurrenceId?: string;
+  readonly shotSequence?: number;
+  readonly vomSequence?: number;
+  readonly phase?: string;
+  readonly overtimeRound?: number;
+  readonly turnNumber?: number;
+  readonly teamTurnOrder?: number;
+  readonly shotInTeamTurn?: number;
+  readonly sourceWorksheetRow?: number;
+}
+
+export interface CanonicalWorkbookPhaseTransition {
+  readonly occurrenceId: string;
+  readonly sequence: number;
+  readonly fromPhase: Readonly<Record<string, unknown>> | null;
+  readonly toPhase: Readonly<Record<string, unknown>>;
+  readonly selectedTeamId: string | null;
+}
+
 export interface CanonicalWorkbookSourceRow {
   readonly sideNumber: 1 | 2;
   readonly worksheetRow: number;
@@ -26,11 +47,13 @@ export interface CanonicalWorkbookSourceRow {
     di: boolean;
     vom: boolean;
   }>;
+  readonly provenance?: CanonicalWorkbookRowProvenance;
 }
 
 export interface CanonicalWorkbookScorecardSource {
   readonly status: Exclude<CanonicalScorecardStatus, "SCHEDULED">;
   readonly rows: readonly CanonicalWorkbookSourceRow[];
+  readonly phaseTransitions?: readonly CanonicalWorkbookPhaseTransition[];
 }
 
 export interface CanonicalWorkbookGenerationIdentity {

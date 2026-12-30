@@ -253,3 +253,60 @@ substitution is accepted for the v1 qualification closeout. The subsequent
 physical TestFlight smoke and final production gate passed; the owner accepted
 the residual risk of submitting before Apple populated extended TestFlight
 metrics, as recorded in issue 47.
+
+## 2026-11-29 · Native live scoring
+
+Local evidence for `codex/native-live-scoring`, based on the `v1.0.0` release.
+These checks ran before the implementation was committed. The release
+decision is tracked in [issue #65](https://github.com/EmilioG2004/Ruski-Report/issues/65).
+
+| Gate | Result | Evidence |
+| --- | --- | --- |
+| Backend checks | Pass | TypeScript lint and build, 665 unit tests, 113 PostgreSQL integration tests, and all 64 qualification-tool tests. The opt-in benchmark and soak run separately. |
+| Production dependency audit | Pass | The targeted lockfile update cleared the production audit. [body-parser advisory](https://github.com/advisories/GHSA-27r3-jxmh-p828), [Multer advisory](https://github.com/advisories/GHSA-q7qp-rjg7-q26m), [qs advisory](https://github.com/advisories/GHSA-6pq8-jhm2-2vcw) |
+| Native scoring and workbook compatibility | Pass | Two live matches retained coherent pinned projections, including across rollback. An 82-shot-row native scorecard with two overtimes survived exact reimport, handoff, edited import, and a mixed-origin re-export. Existing workbook and protected legacy fixtures passed. |
+| Local restore rehearsal | Pass | A disposable schema 13 backup restored cleanly. Migrations 14–16 applied and the second pass applied zero migrations. Restoring schema 13 again reproduced the legacy source, tournament, snapshot, match identity, match, and comment row digests. |
+| iOS scoring simulators | Pass | Four end-to-end preview-backed UI tests passed on each of iPhone 17e and iPhone 17 Pro Max. Coverage included isolated sign-in, resume and sign-out, all scoring markers, repeated overtime, Undo, Finalize, and accessibility text. Targeted follow-ups verified the persistent mode title on both devices in the final UI. The unsigned Release archive validation passed. |
+| Local live-scoring soak | Pass on native ARM64 Node | Three runs of eight concurrent scorecards each accepted 390 commands, replayed two receipts, and committed 390 projections with no unexpected failures. The long game had 192 events. Command p95 was 100–121 ms and p99 was 208–295 ms. PostgreSQL reads showed committed projections within 1.64–1.83 ms at p95. Exact-version reads, replay, rollback, lease recovery, and checkpoint coherence passed. Peak Node RSS was 603–606 MiB and measured relations grew from 1 to 1,559 logical rows. Translated x64 Node runs had mixed p99 results. |
+| Pi-class performance and durable storage | Blocked | An isolated Pi-class target and its SSD-backed PostgreSQL configuration require verification. The local visibility measurement ends at the public read repository. The hardware run must also measure client visibility. |
+| Physical iPhone scoring | Blocked | The registered device was disconnected during local qualification. |
+
+Release qualification requires a clean commit, hardware and durable storage
+checks, and physical iPhone evidence. The release configuration defaults to
+`LIVE_SCORING_ENABLED=false`.
+
+## 2026-12-30 · Raspberry Pi live scoring preflight
+
+**Functional checks passed. Release qualification remains open.** This run
+tested [candidate 2719e96](https://github.com/EmilioG2004/Ruski-Report/commit/2719e9675f2116556e0cc487697dfefee94ce198)
+from [PR #67](https://github.com/EmilioG2004/Ruski-Report/pull/67) on an ARM64
+Raspberry Pi 5. The production API stayed on `8ff8899`.
+
+The candidate compiled on the Pi with Node 22.23.2. The test API and a
+disposable PostgreSQL 17.10 cluster shared a loopback-only network with no
+published ports or production mounts. All tournament data was synthetic.
+The test database used RAM. The host had only a microSD card attached, so
+this run measured neither microSD nor SSD performance. CPU and process
+limits were active. The host kernel did not enforce Docker memory limits.
+
+| Check | Result |
+| --- | --- |
+| Build and tests | The TypeScript build and all 60 tests in 12 focused Jest suites passed. Coverage included scoring, authorization, writer ownership, playoff advancement, public projections and Excel round trips. |
+| Migration | Restored a disposable schema 13 backup into a second database. The candidate applied only migrations 14–16 to the original database and applied none on a second run. Separate tests exercised populated synthetic fixtures. |
+| Feature controls | Scoring routes returned 404 by default and when explicitly disabled. Enabling scoring without a dedicated secret prevented startup. With scoring enabled, unauthenticated assignment, session and match claim requests returned 401. |
+| Scorer access | The server accepted an invitation and rejected its reuse. After sign-out and sign-in, the scorer could claim the assigned match. The server denied a claim on another match. |
+| Live match | Exercised Start, normal play, a made shot, heartbeat, release, reconnect, reclaim, Undo, Redemption, Overtime and Finalize. Retrying the shot and Finalize returned the original command and projection versions. Nine accepted commands produced nine distinct match versions observed over WebSocket. Both teams’ public scores matched the scorer’s view at every version, and the final winner was correct. |
+| Recovery | Restored the completed match into a fresh database. Digests matched for commands, sessions, matches, projections, active pointers, checkpoints and scorer audit records. With scoring disabled, the candidate still served all nine pinned versions and the latest final result. |
+| Previous backend | A separate copy of the deployed image passed health, games, current tournament and historical tournament reads on restored schema 13 and empty schema 16 before scoring. Compatibility with an older iOS client during active scoring remains unverified. |
+
+The temporary containers, databases and staging files were removed. The
+original API and database containers remained healthy. No production data
+or deployment configuration changed.
+
+[Issue #65](https://github.com/EmilioG2004/Ruski-Report/issues/65) still requires
+a physical iPhone scoring session with a separate spectator, and an
+eight-match run on isolated Pi-class hardware with SSD-backed PostgreSQL.
+Measure tap-to-visible latency on the spectator device. The loopback
+WebSocket check established correctness only. See the
+[release and canary criteria](release-qualification.md#release-and-canary)
+before any enablement decision.

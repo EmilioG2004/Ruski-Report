@@ -25,6 +25,8 @@ nonisolated enum PreviewScenario: String, Equatable {
     case publicOffline = "public-offline"
     case publicRecovering = "public-recovering"
     case publicPartialDetail = "public-partial-detail"
+    case scoring
+    case scoringNewMatch = "scoring-new-match"
 
     static func resolve(from arguments: [String]) -> PreviewScenario {
         guard let flagIndex = arguments.firstIndex(of: argumentName),

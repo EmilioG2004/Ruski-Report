@@ -15,6 +15,9 @@ struct AppServices {
     let commentReports: any CommentReportingRepository
     let userBlocking: any UserBlockingRepository
     let session: AccountSessionStore
+    let scorerSession: ScorerSessionStore
+    let scoringWorkspace: ScoringWorkspaceController
+    private let scoringAvailabilityAPIClient: (any APIClient)?
     let realtime: any RealtimeUpdateRepository
     let logger: any AppLogger
     let initialTournament: TournamentPreview
@@ -22,6 +25,20 @@ struct AppServices {
     let policyLinks: AppPolicyLinks
 
     static let preview = preview(scenario: .standard)
+
+    func isScoringAvailable() async -> Bool? {
+        guard let scoringAvailabilityAPIClient else { return true }
+        do {
+            let availability: ScoringAvailability = try await scoringAvailabilityAPIClient.get("scoring/v1/availability")
+            return availability.enabled
+        } catch AppError.badStatus(code: 404, message: _) {
+            return false
+        } catch AppError.backend(code: "NOT_FOUND", message: _, details: _) {
+            return false
+        } catch {
+            return nil
+        }
+    }
 
     static func preview(scenario: PreviewScenario) -> AppServices {
         let logger = NoopAppLogger()
@@ -87,6 +104,19 @@ struct AppServices {
         }
 
         let blockingState = PreviewUserBlockingState()
+        let previewScorer = ScorerSessionDetails(
+            profile: ScorerProfile(id: "00000000-0000-4000-8000-000000000001", displayName: "Preview Scorekeeper"),
+            expiresAt: "2099-01-01T00:00:00.000Z"
+        )
+        let isScorerAuthenticated = scenario == .scoring || scenario == .scoringNewMatch
+        let scorerSession = ScorerSessionStore(
+            initialSession: isScorerAuthenticated ? .signedIn(previewScorer) : .signedOut,
+            authentication: PreviewScorerAuthenticationRepository(session: previewScorer),
+            credentials: InMemorySessionCredentialStore(
+                token: isScorerAuthenticated ? "preview-scoring-session-token" : nil
+            ),
+            logger: logger
+        )
 
         return AppServices(
             games: PreviewGameRepository(),
@@ -117,6 +147,13 @@ struct AppServices {
                 ),
                 logger: logger
             ),
+            scorerSession: scorerSession,
+            scoringWorkspace: ScoringWorkspaceController(
+                repository: PreviewScoringRepository(scenario: scenario == .scoringNewMatch ? .scoringNewMatch : .resumableMatch),
+                scorerSession: scorerSession,
+                logger: logger
+            ),
+            scoringAvailabilityAPIClient: nil,
             realtime: NoopRealtimeUpdateRepository(),
             logger: logger,
             initialTournament: tournamentDetail.preview,
@@ -208,11 +245,41 @@ struct AppServices {
         let credentials = KeychainSessionCredentialStore()
         let apiClient = URLSessionAPIClient(
             baseURL: config.apiBaseURL,
+            session: URLSession(
+                configuration: .default,
+                delegate: AccountScopedRedirectDelegate(scope: .publicAccount),
+                delegateQueue: nil
+            ),
             authorizer: BearerTokenRequestAuthorizer(credentials: credentials)
         )
         let session = AccountSessionStore(
             authentication: RemoteAuthenticationRepository(apiClient: apiClient),
             credentials: credentials,
+            logger: logger
+        )
+        let scorerCredentials = KeychainSessionCredentialStore(service: AppBundleIdentity.scoringSessionCredentialService)
+        let scoringConfiguration = URLSessionConfiguration.ephemeral
+        scoringConfiguration.httpShouldSetCookies = false
+        scoringConfiguration.httpCookieStorage = nil
+        scoringConfiguration.timeoutIntervalForRequest = 10
+        scoringConfiguration.timeoutIntervalForResource = 15
+        let scoringTransport = URLSession(
+            configuration: scoringConfiguration,
+            delegate: AccountScopedRedirectDelegate(scope: .scorekeeper),
+            delegateQueue: nil
+        )
+        let scoringAPIClient = URLSessionAPIClient(
+            baseURL: config.apiBaseURL,
+            session: scoringTransport,
+            authorizer: BearerTokenRequestAuthorizer(credentials: scorerCredentials, scope: .scorekeeper)
+        )
+        let scoringIssuanceAPIClient = URLSessionAPIClient(baseURL: config.apiBaseURL, session: scoringTransport)
+        let scorerSession = ScorerSessionStore(
+            authentication: RemoteScorerAuthenticationRepository(
+                issuanceAPIClient: scoringIssuanceAPIClient,
+                sessionAPIClient: scoringAPIClient
+            ),
+            credentials: scorerCredentials,
             logger: logger
         )
 
@@ -230,6 +297,13 @@ struct AppServices {
                 session: session
             ),
             session: session,
+            scorerSession: scorerSession,
+            scoringWorkspace: ScoringWorkspaceController(
+                repository: RemoteScoringRepository(apiClient: scoringAPIClient),
+                scorerSession: scorerSession,
+                logger: logger
+            ),
+            scoringAvailabilityAPIClient: scoringIssuanceAPIClient,
             realtime: URLSessionSocketIORealtimeUpdateRepository(
                 apiBaseURL: config.apiBaseURL,
                 logger: logger
@@ -240,4 +314,8 @@ struct AppServices {
             policyLinks: config.policyLinks
         )
     }
+}
+
+nonisolated private struct ScoringAvailability: Decodable {
+    let enabled: Bool
 }

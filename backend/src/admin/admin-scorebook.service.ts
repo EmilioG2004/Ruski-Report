@@ -297,6 +297,13 @@ function toPersistenceError(
   failure: RepositoryFailure,
   message: string
 ): AppError {
+  if (failure.code === "conflict" && failure.metadata?.reason === "native_scoring_source") {
+    return new AppError({
+      code: "CONFLICT",
+      message: failure.message,
+      statusCode: HttpStatus.CONFLICT
+    });
+  }
   return new AppError({
     code: "PERSISTENCE_ERROR",
     message,

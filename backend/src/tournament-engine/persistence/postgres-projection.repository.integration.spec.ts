@@ -1,5 +1,21 @@
+import { randomUUID } from "node:crypto";
+
+import type { INestApplication } from "@nestjs/common";
+import { Test } from "@nestjs/testing";
+import { Workbook } from "exceljs";
+
+import { ScorekeeperManagementRepository } from "../../admin/scorekeepers/scorekeeper-management.repository";
+import { AdminTournamentWorkbookService } from "../../admin/tournament-workbooks/admin-tournament-workbook.service";
 import { loadDatabaseConfig } from "../../config/database.config";
 import { MigrationRunner, PostgresDatabase } from "../../database";
+import { LiveScoringCommandQueryRepository } from "../../live-scoring/commands/live-scoring-command-query.repository";
+import { LiveScoringCommand } from "../../live-scoring/live-scoring-wire";
+import { LiveScoringModule } from "../../live-scoring/live-scoring.module";
+import { PostgresLiveScoringMaterializer } from "../../live-scoring/materialization/postgres-live-scoring.materializer";
+import { ScorekeeperPrincipal } from "../../live-scoring/security";
+import { loadScorekeeperSecurityConfig } from "../../live-scoring/security/scorekeeper-security.config";
+import { ScorekeeperSecurityTokens } from "../../live-scoring/security/scorekeeper-security.tokens";
+import { PostgresPublicProjectionReadRepository } from "../../public-api/v2/postgres-public-projection-read.repository";
 import {
   copyTournamentConfiguration,
   OFFICIAL_STANDINGS_RULES,
@@ -7,10 +23,14 @@ import {
   TOURNAMENT_FORMAT_VERSION
 } from "../configuration";
 import { parseStableUuid, StableUuidKind } from "../domain";
+import { PostgresLiveProjectionWriter } from "../public-projection/postgres-live-projection.writer";
 import { createTournamentSetupPreview } from "../setup";
+import { PostgresWorkbookReconciliationRepository } from "../workbook/persistence/postgres-workbook-reconciliation.repository";
+import { CANONICAL_SCORECARD } from "../workbook/schema";
 import { EngineAuditCommand } from "./contracts";
 import { TournamentEngineTransactionManager } from "./engine-transaction.manager";
 import { PostgresCanonicalStatisticRepository } from "./postgres-canonical-statistic.repository";
+import { PostgresLiveScoringRepository } from "./postgres-live-scoring.repository";
 import { PostgresProjectionRepository } from "./postgres-projection.repository";
 import { PostgresRosterRepository } from "./postgres-roster.repository";
 import { PostgresTournamentSetupRepository } from "./postgres-tournament-setup.repository";
@@ -23,6 +43,7 @@ postgresDescribe("canonical public projection PostgreSQL persistence", () => {
   let projections: PostgresProjectionRepository;
   let setup: PostgresTournamentSetupRepository;
   let rosters: PostgresRosterRepository;
+  let scoringHTTPApp: INestApplication | undefined;
 
   beforeAll(async () => {
     const config = loadDatabaseConfig({
@@ -41,6 +62,8 @@ postgresDescribe("canonical public projection PostgreSQL persistence", () => {
   });
 
   afterEach(async () => {
+    await scoringHTTPApp?.close();
+    scoringHTTPApp = undefined;
     await clearFixture(database);
   });
 
@@ -100,6 +123,274 @@ postgresDescribe("canonical public projection PostgreSQL persistence", () => {
       status: "scheduled",
       source: "canonical"
     });
+  });
+
+  it("publishes independent scorecards and round-trips long native games through immutable Excel snapshots", async () => {
+    const fixture = await createPublishedFixture();
+    await projections.buildAndActivateCanonical({
+      tournamentId: fixture.tournamentId,
+      expectedTournamentRowVersion: 2,
+      createdAt: new Date().toISOString(),
+      activatedAt: new Date().toISOString(),
+      audit: audit(191, "canonical_projection_activated")
+    });
+    const { principal, bearerToken } = await assignFixtureScorekeeper(database, fixture.tournamentId);
+    const repository = new PostgresLiveScoringRepository(database,
+      new PostgresLiveScoringMaterializer(database, new PostgresLiveProjectionWriter(database, projections)));
+    const reader = new PostgresPublicProjectionReadRepository(database);
+    const scorerQueries = new LiveScoringCommandQueryRepository(database);
+    const first = fixture.matches[0]!;
+    const second = fixture.matches[1]!;
+    const module = await Test.createTestingModule({ imports: [LiveScoringModule.register({ enabled: true })] })
+      .overrideProvider(PostgresDatabase)
+      .useValue({ query: database.query.bind(database), connect: database.connect.bind(database) })
+      .compile();
+    scoringHTTPApp = module.createNestApplication({ logger: false });
+    scoringHTTPApp.setGlobalPrefix("api");
+    await scoringHTTPApp.listen(0, "127.0.0.1");
+    const api = `${await scoringHTTPApp.getUrl()}/api/scoring/v1`;
+    const headers = { Authorization: `Bearer ${bearerToken}`, "Content-Type": "application/json" };
+    const assignments = await fetch(`${api}/assignments`, { headers });
+    expect(assignments.status).toBe(200);
+    expect(await assignments.json()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ matchId: first.id, status: "scheduled", phase: null })
+    ]));
+    const [writeFirst, writeSecond] = await Promise.all([
+      claimNativeMatch(repository, principal, fixture.tournamentId, first.id),
+      claimNativeMatch(repository, principal, fixture.tournamentId, second.id)
+    ]);
+    const claimResponse = await fetch(`${api}/matches/${first.id}/claim`, { method: "POST", headers });
+    expect(claimResponse.status).toBe(200);
+    const { state, lease } = await claimResponse.json() as { state: { sessionId: string }; lease: { fencingToken: string } };
+    const startResponse = fetch(`${api}/sessions/${state.sessionId}/commands`, {
+      method: "POST", headers, body: JSON.stringify({
+        commandId: randomUUID(), expectedVersion: 0, fencingToken: lease.fencingToken, action: { kind: "start" }
+      })
+    });
+    const [started] = await Promise.all([startResponse, writeSecond(0, { kind: "start" })]);
+    expect(started.status).toBe(200);
+    expect(await started.json()).toMatchObject({ acceptedVersion: 1, stateAfterCommand: { status: "in_progress" } });
+    const firstTeam = fixture.input.teams[0]!;
+    const secondTeam = fixture.input.teams[2]!;
+    await Promise.all([
+      writeFirst(1, { kind: "begin_normal", teamId: firstTeam.id }),
+      writeSecond(1, { kind: "begin_normal", teamId: secondTeam.id })
+    ]);
+    const [made, otherMade] = await Promise.all([
+      writeFirst(2, { kind: "shot", outcome: "make", playerId: firstTeam.players[0]!.id }),
+      writeSecond(2, { kind: "shot", outcome: "make", playerId: secondTeam.players[0]!.id })
+    ]);
+    expect(new Set([made.receipt.projectionVersion, otherMade.receipt.projectionVersion])).toEqual(new Set([6, 7]));
+    expect(await scorerQueries.readPublicProjectionNotification(fixture.tournamentId, first.id, made.receipt.projectionVersion))
+      .toEqual({ publicTournamentId: fixture.input.tournament.publicKey, changedPublicMatchIds: [first.id], membershipMayHaveChanged: false });
+    const live = await reader.findMatch(first.id, made.receipt.projectionVersion);
+    expect(live?.match).toMatchObject({ status: "in_progress", scoreAvailability: "partial" });
+    expect(live?.match.participants.map((participant) => participant.score)).toContain(1);
+    expect(live?.match.events.map((event) => event.type)).toEqual([
+      "phase_transition", "phase_transition", "shot_attempt"
+    ]);
+    expect(live?.match.scorecard?.rows).toHaveLength(1);
+    expect((await reader.findTournament(fixture.input.tournament.publicKey))?.tournament.matches)
+      .toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: first.id, status: "in_progress" }),
+        expect.objectContaining({ id: second.id, status: "in_progress" })
+      ]));
+
+    await writeFirst(3, { kind: "undo", targetSequence: 3 });
+    expect((await reader.findMatch(first.id))?.match.events.map((event) => event.type)).not.toContain("shot_attempt");
+    expect(await reader.findMatch(first.id, made.receipt.projectionVersion)).toEqual(live);
+    await writeFirst(4, { kind: "shot", outcome: "make", playerId: firstTeam.players[0]!.id });
+    const finalId = randomUUID();
+    const final = await writeFirst(5, { kind: "finalize" }, finalId);
+    expect(await scorerQueries.readPublicProjectionNotification(fixture.tournamentId, first.id, final.receipt.projectionVersion))
+      .toMatchObject({ changedPublicMatchIds: expect.arrayContaining([first.id]), membershipMayHaveChanged: true });
+    expect(await writeFirst(5, { kind: "finalize" }, finalId)).toEqual({ receipt: final.receipt, replayed: true });
+    const finalMatch = await reader.findMatch(first.id);
+    expect(finalMatch?.match).toMatchObject({
+      status: "final", scoreAvailability: "complete", revision: 1,
+      winner: { id: firstTeam.publicKey }
+    });
+    expect(finalMatch?.match.scorecard?.rows).toHaveLength(1);
+    const otherMatch = await reader.findMatch(second.id);
+    expect(otherMatch?.match.status).toBe("in_progress");
+    expect(otherMatch?.match.scorecard?.rows).toHaveLength(1);
+    await writeSecond(3, { kind: "undo", targetSequence: 3 });
+    expect((await reader.findMatch(second.id))?.match.events.map((event) => event.type)).not.toContain("shot_attempt");
+    expect(await reader.findMatch(second.id, final.receipt.projectionVersion)).toEqual(otherMatch);
+    const tournament = await reader.findTournament(fixture.input.tournament.publicKey);
+    expect(tournament?.tournament.pods.flatMap((pod) => pod.standings))
+      .toContainEqual(expect.objectContaining({ team: expect.objectContaining({ id: firstTeam.publicKey }), wins: 1 }));
+    expect((await database.query(`
+      SELECT revision.source_adapter, revision.actor_id
+      FROM engine_matches match
+      JOIN engine_match_revisions revision ON revision.id = match.active_revision_id
+      WHERE match.id = $1::uuid
+    `, [first.id])).rows).toEqual([{ source_adapter: "in_app_live", actor_id: principal.scorekeeperId }]);
+
+    const tournamentRow = await database.query<{ row_version: string }>(`
+      SELECT row_version::text FROM engine_tournaments WHERE id = $1::uuid
+    `, [fixture.tournamentId]);
+    await projections.reactivateCanonical({
+      tournamentId: fixture.tournamentId,
+      version: 1,
+      expectedTournamentRowVersion: Number(tournamentRow.rows[0]?.row_version),
+      activatedAt: new Date().toISOString(),
+      reason: "Fixture rollback",
+      audit: audit(192, "canonical_projection_reactivated")
+    });
+    expect((await reader.findMatch(first.id))?.match.status).toBe("scheduled");
+    const resumed = await writeSecond(4, { kind: "shot", outcome: "make", playerId: secondTeam.players[0]!.id });
+    expect(resumed.receipt.projectionVersion).toBeGreaterThan(final.receipt.projectionVersion + 1);
+    expect((await reader.findMatch(first.id))?.match.status).toBe("final");
+    expect((await reader.findMatch(second.id))?.match.scorecard?.rows).toHaveLength(1);
+    expect(await reader.findMatch(first.id, made.receipt.projectionVersion)).toEqual(live);
+
+    let version = resumed.receipt.acceptedVersion;
+    for (const action of [
+      { kind: "enter_redemption", teamId: secondTeam.id },
+      { kind: "begin_overtime", teamId: secondTeam.id },
+      { kind: "enter_redemption", teamId: secondTeam.id },
+      { kind: "begin_overtime", teamId: secondTeam.id }
+    ] as const) {
+      version = (await writeSecond(version, action)).receipt.acceptedVersion;
+    }
+    const shot = { kind: "shot", outcome: "make", playerId: secondTeam.players[0]!.id } as const;
+    for (let shotIndex = 0; shotIndex < 81; shotIndex += 1) {
+      version = (await writeSecond(version, shot)).receipt.acceptedVersion;
+    }
+
+    const handoffRepository = new ScorekeeperManagementRepository(database);
+    const sessionId = resumed.receipt.stateAfterCommand.sessionId;
+    const administrator = await database.query<{ id: string }>(`
+      SELECT created_by_admin_id::text AS id FROM scorekeeper_accounts WHERE id = $1::uuid
+    `, [principal.scorekeeperId]);
+    const administratorId = administrator.rows[0]!.id;
+    const adminPrincipal = {
+      administratorId, loginName: "projection-fixture-admin", displayName: "Projection Fixture Admin",
+      sessionId: randomUUID(), authenticatedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString()
+    };
+    const workbookRepository = new PostgresWorkbookReconciliationRepository(
+      database, undefined, undefined, undefined, undefined, undefined, projections
+    );
+    const workbooks = new AdminTournamentWorkbookService(workbookRepository);
+    const workbookSource = (await workbookRepository.readGenerationSource(fixture.tournamentId))!;
+    const scorecardSource = workbookSource.matches.find((match) => match.matchId === second.id)!.activeScorecardSource;
+    expect(scorecardSource?.rows).toHaveLength(82);
+    expect(scorecardSource?.phaseTransitions).toContainEqual(expect.objectContaining({
+      toPhase: expect.objectContaining({ kind: "overtime", overtimeRound: 2 })
+    }));
+    const generationRequest = { expectedTournamentRowVersion: workbookSource.tournament.rowVersion };
+    const generated = await workbooks.generate(fixture.tournamentId, generationRequest, adminPrincipal);
+    expect(generated.schemaVersion).toBe(2);
+    expect(await workbooks.generate(fixture.tournamentId, generationRequest, adminPrincipal)).toEqual(generated);
+    const artifact = await workbooks.download(fixture.tournamentId, generated.id);
+    const upload = (buffer: Buffer) => ({
+      buffer, originalname: artifact.filename, size: buffer.byteLength,
+      mimetype: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    });
+    const unchanged = await workbooks.preview(fixture.tournamentId, upload(artifact.artifact), adminPrincipal);
+    expect(unchanged).toMatchObject({ status: "preview_ready", counts: { unchanged: 2, proposed: 0, invalid: 0 } });
+    await expect(workbooks.apply(fixture.tournamentId, unchanged.id, {
+      previewDigest: unchanged.previewDigest, acceptedObservationIds: []
+    }, adminPrincipal)).resolves.toMatchObject({ status: "no_op", acceptedCount: 0, materializedRevisions: [] });
+
+    expect(await handoffRepository.handoffLiveScorecard(sessionId, version - 1, administratorId, "Fixture handoff"))
+      .toBe("changed");
+    expect(await handoffRepository.handoffLiveScorecard(sessionId, version, administratorId, "Fixture handoff"))
+      .toBe("handed_off");
+    expect(await repository.claim({ principal, tournamentId: fixture.tournamentId, matchId: second.id, leaseSeconds: 120 }))
+      .toMatchObject({ acquired: false, lease: { kind: "read_only", reason: "administrator_takeover" } });
+    expect((await reader.findMatch(second.id))?.match.scorecard?.rows).toHaveLength(82);
+    const editedWorkbook = new Workbook();
+    await editedWorkbook.xlsx.load(Uint8Array.from(artifact.artifact).buffer);
+    const sheetName = artifact.sheets.find((sheet) => sheet.matchId === second.id)?.sheetName;
+    const worksheet = sheetName === undefined ? undefined : editedWorkbook.getWorksheet(sheetName);
+    const lastRow = scorecardSource?.rows.at(-1);
+    if (worksheet === undefined || lastRow === undefined) throw new Error("The live scorecard is missing from the workbook.");
+    const [missColumn, makeColumn] = lastRow.sideNumber === 1 ? CANONICAL_SCORECARD.markerColumns.left : CANONICAL_SCORECARD.markerColumns.right;
+    expect(lastRow.worksheetRow).toBeGreaterThan(CANONICAL_SCORECARD.legacyEndRow);
+    expect(worksheet.getCell(`${makeColumn}${lastRow.worksheetRow}`).value).toBe("X");
+    worksheet.getCell(`${makeColumn}${lastRow.worksheetRow}`).value = null;
+    worksheet.getCell(`${missColumn}${lastRow.worksheetRow}`).value = "X";
+    const editedUpload = upload(Buffer.from(await editedWorkbook.xlsx.writeBuffer()));
+    const changed = await workbooks.preview(fixture.tournamentId, editedUpload, adminPrincipal);
+    const proposed = changed.observations.find((observation) => observation.matchId === second.id)!;
+    expect(proposed).toMatchObject({
+      classification: "proposed", proposedImpact: { matchTotals: { attempts: 82, makes: 81, misses: 1 } }
+    });
+    const replaced = await workbooks.apply(fixture.tournamentId, changed.id, {
+      previewDigest: changed.previewDigest, acceptedObservationIds: [proposed.id]
+    }, adminPrincipal);
+    expect(replaced).toMatchObject({ status: "applied", acceptedCount: 1 });
+    expect(await workbooks.download(fixture.tournamentId, generated.id)).toMatchObject({ artifact: artifact.artifact });
+    expect((await database.query(`
+      SELECT revision.source_adapter
+      FROM engine_matches match JOIN engine_match_revisions revision ON revision.id = match.active_revision_id
+      WHERE match.id = $1::uuid
+    `, [second.id])).rows).toEqual([{ source_adapter: "excel_import" }]);
+    expect((await reader.findMatch(second.id))?.match.participants.map((participant) => participant.score)).toContain(81);
+    expect(await workbooks.preview(fixture.tournamentId, editedUpload, adminPrincipal))
+      .toMatchObject({ status: "preview_ready", counts: { unchanged: 2, proposed: 0, invalid: 0 } });
+
+    const mixedSource = (await workbookRepository.readGenerationSource(fixture.tournamentId))!;
+    const mixedGeneration = await workbooks.generate(fixture.tournamentId, {
+      expectedTournamentRowVersion: mixedSource.tournament.rowVersion
+    }, adminPrincipal);
+    expect(mixedGeneration.id).not.toBe(generated.id);
+    const mixedArtifact = await workbooks.download(fixture.tournamentId, mixedGeneration.id);
+    expect(await workbooks.preview(fixture.tournamentId, upload(mixedArtifact.artifact), adminPrincipal))
+      .toMatchObject({ status: "preview_ready", counts: { unchanged: 2, proposed: 0, invalid: 0 } });
+  }, 30_000);
+
+  it("finalizes a pod match while a second match in that pod still has an open scorecard", async () => {
+    const fixture = await createPublishedFixture(2);
+    const now = new Date().toISOString();
+    await projections.buildAndActivateCanonical({
+      tournamentId: fixture.tournamentId,
+      expectedTournamentRowVersion: 2,
+      createdAt: now,
+      activatedAt: now,
+      audit: audit(193, "canonical_projection_activated")
+    });
+    const { principal } = await assignFixtureScorekeeper(database, fixture.tournamentId);
+    const reader = new PostgresPublicProjectionReadRepository(database);
+    const repository = new PostgresLiveScoringRepository(database,
+      new PostgresLiveScoringMaterializer(database, new PostgresLiveProjectionWriter(database, projections)));
+    const first = fixture.matches[0]!;
+    const second = fixture.matches.find((match) => match.id !== first.id && match.podId === first.podId)!;
+    const [writeFirst, writeSecond] = await Promise.all([
+      claimNativeMatch(repository, principal, fixture.tournamentId, first.id),
+      claimNativeMatch(repository, principal, fixture.tournamentId, second.id)
+    ]);
+    const team = fixture.input.teams.find((candidate) => candidate.podId === first.podId)!;
+    await Promise.all([writeFirst(0, { kind: "start" }), writeSecond(0, { kind: "start" })]);
+    await Promise.all([
+      writeFirst(1, { kind: "begin_normal", teamId: team.id }),
+      writeSecond(1, { kind: "begin_normal", teamId: team.id })
+    ]);
+    const shot = { kind: "shot", outcome: "make", playerId: team.players[0]!.id } as const;
+    const [, otherShot] = await Promise.all([writeFirst(2, shot), writeSecond(2, shot)]);
+
+    await writeFirst(3, { kind: "finalize" });
+
+    expect((await reader.findMatch(first.id))?.match).toMatchObject({ status: "final", winner: { id: team.publicKey } });
+    expect((await reader.findMatch(second.id))?.match).toMatchObject({ status: "in_progress", scoreAvailability: "partial" });
+    const otherInput = await database.query(`
+      SELECT match.status, match.score_availability, match.revision_id, match.disposition,
+             match.blocking_reason, source.input -> 'liveSource' AS live_source
+      FROM engine_active_pod_standing_calculations active
+      JOIN engine_standing_calculation_matches match ON match.calculation_id = active.calculation_id
+      JOIN engine_standing_calculations calculation ON calculation.id = active.calculation_id
+      JOIN LATERAL jsonb_array_elements(calculation.calculation_input -> 'matches') source(input)
+        ON source.input ->> 'matchId' = match.match_id::text
+      WHERE active.tournament_id = $1::uuid AND active.pod_id = $2::uuid AND match.match_id = $3::uuid
+    `, [fixture.tournamentId, first.podId, second.id]);
+    expect(otherInput.rows).toEqual([{
+      status: "in_progress", score_availability: "partial", revision_id: null,
+      disposition: "blocking", blocking_reason: "in_progress",
+      live_source: { sessionId: otherShot.receipt.stateAfterCommand.sessionId, currentVersion: 3 }
+    }]);
   });
 
   it("projects pod final and forfeit winners from active revision teams", async () => {
@@ -484,8 +775,8 @@ postgresDescribe("canonical public projection PostgreSQL persistence", () => {
     });
   });
 
-  async function createPublishedFixture() {
-    const fixture = createFixture();
+  async function createPublishedFixture(gamesPerPair = 1) {
+    const fixture = createFixture(gamesPerPair);
     await setup.createDraft(fixture.input);
     await setup.publishSetup({
       tournamentId: fixture.tournamentId,
@@ -498,6 +789,62 @@ postgresDescribe("canonical public projection PostgreSQL persistence", () => {
     return fixture;
   }
 });
+
+async function claimNativeMatch(
+  repository: PostgresLiveScoringRepository,
+  principal: ScorekeeperPrincipal,
+  tournamentId: string,
+  matchId: string
+) {
+  const claim = await repository.claim({ principal, tournamentId, matchId, leaseSeconds: 120 });
+  if (!claim.acquired) throw new Error("The fixture's match could not be claimed.");
+  return (expectedVersion: number, action: LiveScoringCommand["action"], commandId = randomUUID()) =>
+    repository.submitCommandWithOutcome({
+      principal,
+      sessionId: claim.session.sessionId,
+      command: { commandId, expectedVersion, action, fencingToken: claim.lease.fencingToken }
+    });
+}
+
+async function assignFixtureScorekeeper(
+  database: PostgresDatabase,
+  tournamentId: string
+): Promise<{ principal: ScorekeeperPrincipal; bearerToken: string }> {
+  const administratorId = randomUUID();
+  const scorekeeperId = randomUUID();
+  const sessionId = randomUUID();
+  const loginName = `scorer-${scorekeeperId}`;
+  const displayName = "Projection Scorekeeper";
+  const authenticatedAt = new Date(Date.now() - 60_000).toISOString();
+  const expiresAt = new Date(Date.now() + 3_600_000).toISOString();
+  const token = new ScorekeeperSecurityTokens(loadScorekeeperSecurityConfig({ NODE_ENV: "test" })).issue("session");
+  await database.query(`
+    INSERT INTO admin_accounts (id, login_name, normalized_login_name, display_name, created_at, updated_at)
+    VALUES ($1, $2, $2, 'Projection Administrator', $3, $3)
+  `, [administratorId, `admin-${administratorId}`, authenticatedAt]);
+  await database.query(`
+    INSERT INTO scorekeeper_accounts (
+      id, login_name, normalized_login_name, display_name, created_by_admin_id, created_at, updated_at
+    ) VALUES ($1, $2, $2, $3, $4, $5, $5)
+  `, [scorekeeperId, loginName, displayName, administratorId, authenticatedAt]);
+  await database.query(`
+    INSERT INTO scorekeeper_account_credentials (scorekeeper_id, hash_algorithm, hash_version, password_hash, updated_at)
+    VALUES ($1, 'scrypt', 1, 'synthetic-fixture-hash', $2)
+  `, [scorekeeperId, authenticatedAt]);
+  await database.query(`
+    INSERT INTO scorekeeper_sessions (
+      id, scorekeeper_id, token_hash, credential_version, created_at, last_seen_at, idle_expires_at, expires_at
+    ) VALUES ($1, $2, $3, 1, $4, $4, $5, $5)
+  `, [sessionId, scorekeeperId, token.hash, authenticatedAt, expiresAt]);
+  await database.query(`
+    INSERT INTO scorekeeper_assignments (id, scorekeeper_id, scope_kind, tournament_id, granted_by_admin_id, granted_at)
+    VALUES ($1, $2, 'tournament', $3, $4, $5)
+  `, [randomUUID(), scorekeeperId, tournamentId, administratorId, authenticatedAt]);
+  return {
+    principal: { scorekeeperId, loginName, displayName, sessionId, authenticatedAt, expiresAt },
+    bearerToken: token.raw
+  };
+}
 
 async function seedActiveRulesVersionTwo(
   database: PostgresDatabase,
@@ -567,7 +914,7 @@ async function activeVersion(database: PostgresDatabase, tournamentId: string) {
   `, [tournamentId])).rows[0]?.projection_version;
 }
 
-function createFixture() {
+function createFixture(gamesPerPair = 1) {
   const tournamentId = stable(1001, "tournament");
   const podIds = [stable(1010, "pod"), stable(1011, "pod")] as const;
   const teamIds = [1020, 1021, 1022, 1023].map((id) =>
@@ -586,7 +933,7 @@ function createFixture() {
     podCount: 2,
     podSizes: [2, 2],
     playersPerTeam: 2,
-    gamesPerPair: 1,
+    gamesPerPair,
     qualifiersPerPod: 1,
     bracketSize: 2,
     allowByes: false,

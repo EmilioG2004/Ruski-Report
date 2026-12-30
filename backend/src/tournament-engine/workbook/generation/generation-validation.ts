@@ -165,7 +165,8 @@ function validateScorecardSource(
       invalid(`Match '${match.id}' source scorecard side is invalid.`);
     }
     if (!Number.isSafeInteger(row.worksheetRow) ||
-        row.worksheetRow < 10 || row.worksheetRow > 89) {
+        row.worksheetRow < 10 ||
+        row.worksheetRow > CANONICAL_WORKBOOK_LIMITS.maximumScorecardRows) {
       invalid(`Match '${match.id}' source scorecard row is invalid.`);
     }
     const key = `${row.sideNumber}:${row.worksheetRow}`;
@@ -187,6 +188,31 @@ function validateScorecardSource(
     if (markerValues.length !== 7 || markerValues.some((value) => typeof value !== "boolean")) {
       invalid(`Match '${match.id}' source scorecard markers are invalid.`);
     }
+    const provenance = row.provenance;
+    if (provenance !== undefined) {
+      for (const occurrenceId of [
+        provenance.shotOccurrenceId,
+        provenance.vomOccurrenceId
+      ]) {
+        if (occurrenceId !== undefined && !UUID_PATTERN.test(occurrenceId)) {
+          invalid(`Match '${match.id}' source scorecard occurrence is invalid.`);
+        }
+      }
+    }
+  });
+  const transitionIds = new Set<string>();
+  const transitionSequences = new Set<string>();
+  (source.phaseTransitions ?? []).forEach((transition) => {
+    if (!UUID_PATTERN.test(transition.occurrenceId) ||
+        !Number.isSafeInteger(transition.sequence) || transition.sequence <= 0) {
+      invalid(`Match '${match.id}' source phase transition is invalid.`);
+    }
+    requireUnique(transitionIds, transition.occurrenceId, "source phase occurrence");
+    requireUnique(
+      transitionSequences,
+      String(transition.sequence),
+      "source phase sequence"
+    );
   });
 }
 

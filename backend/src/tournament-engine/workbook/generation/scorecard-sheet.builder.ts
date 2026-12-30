@@ -6,6 +6,7 @@ import {
   CANONICAL_SCORECARD_LAYOUT_VERSION,
   CANONICAL_SCORECARD_METADATA_KEYS,
   CANONICAL_WORKBOOK_MAGIC,
+  CANONICAL_WORKBOOK_LIMITS,
   CANONICAL_WORKBOOK_SCHEMA_VERSION,
   CanonicalScorecardMetadataKey
 } from "../schema";
@@ -42,13 +43,14 @@ export function buildScorecardSheet(
     : `${input.match?.stage === "playoffs"
       ? `Playoffs · Round ${input.match.roundNumber}`
       : input.pod?.name ?? "Pod play"} · ${teams[0].name} vs ${teams[1].name}`;
+  const endRow = scorecardEndRow(input.match);
 
-  configureScorecardPage(worksheet);
+  configureScorecardPage(worksheet, endRow);
   writeTitle(worksheet, title);
-  writeSummaryArea(worksheet, teams, input.playersPerTeam);
-  writeShotGrid(worksheet, teams, input.playersPerTeam);
+  writeSummaryArea(worksheet, teams, input.playersPerTeam, endRow);
+  writeShotGrid(worksheet, teams, input.playersPerTeam, endRow);
   writeSourceScorecard(worksheet, input.match);
-  writeLocalMetadata(worksheet, input);
+  writeLocalMetadata(worksheet, input, endRow);
   writeParticipantDirectory(worksheet, teams);
   hideMetadataColumns(worksheet);
 }
@@ -66,13 +68,21 @@ function writeSourceScorecard(
   ] as const;
   source.rows.forEach((row) => {
     const markerColumns = columns[row.sideNumber - 1];
-    Object.values(row.markers).forEach((marked, index) => {
+    CANONICAL_SCORECARD.markerKeys.map((key) => row.markers[key])
+      .forEach((marked, index) => {
       if (marked) worksheet.getCell(`${markerColumns[index]}${row.worksheetRow}`).value = "X";
-    });
+      });
+    if (row.provenance !== undefined) {
+      const column = row.sideNumber === 1
+        ? CANONICAL_SCORECARD.rowProvenanceColumns.left
+        : CANONICAL_SCORECARD.rowProvenanceColumns.right;
+      worksheet.getCell(`${column}${row.worksheetRow}`).value =
+        JSON.stringify(row.provenance);
+    }
   });
 }
 
-function configureScorecardPage(worksheet: Worksheet): void {
+function configureScorecardPage(worksheet: Worksheet, endRow: number): void {
   worksheet.views = [{
     state: "frozen",
     ySplit: 9,
@@ -86,7 +96,7 @@ function configureScorecardPage(worksheet: Worksheet): void {
     fitToWidth: 1,
     fitToHeight: 2,
     horizontalCentered: true,
-    printArea: CANONICAL_SCORECARD.printArea,
+    printArea: `B1:S${endRow}`,
     printTitlesRow: "1:9",
     margins: {
       left: 0.2,
@@ -123,7 +133,7 @@ function configureScorecardPage(worksheet: Worksheet): void {
   Object.entries(widths).forEach(([column, width]) => {
     worksheet.getColumn(column).width = width;
   });
-  for (let row = 10; row <= 89; row += 1) {
+  for (let row = 10; row <= endRow; row += 1) {
     worksheet.getRow(row).height = 18;
   }
   worksheet.getRow(2).height = 23;
@@ -143,7 +153,8 @@ function writeTitle(worksheet: Worksheet, titleText: string): void {
 function writeSummaryArea(
   worksheet: Worksheet,
   teams: readonly [CanonicalWorkbookTeamInput, CanonicalWorkbookTeamInput] | undefined,
-  playersPerTeam: number
+  playersPerTeam: number,
+  endRow: number
 ): void {
   worksheet.getCell("B2").value = "SCHEDULED";
   worksheet.getCell("B2").font = { name: "Arial", bold: true };
@@ -162,8 +173,8 @@ function writeSummaryArea(
     writeStatHeader(worksheet, `${columnAt("M", index)}2`, header, index);
   });
 
-  writeSideSummary(worksheet, "left", teams?.[0], playersPerTeam);
-  writeSideSummary(worksheet, "right", teams?.[1], playersPerTeam);
+  writeSideSummary(worksheet, "left", teams?.[0], playersPerTeam, endRow);
+  writeSideSummary(worksheet, "right", teams?.[1], playersPerTeam, endRow);
   worksheet.mergeCells("B7:S7");
   worksheet.getCell("B7").value =
     "Enter one marker per shot outcome. Special classifications accompany a miss; final validation occurs during import.";
@@ -175,7 +186,8 @@ function writeSideSummary(
   worksheet: Worksheet,
   side: "left" | "right",
   team: CanonicalWorkbookTeamInput | undefined,
-  playersPerTeam: number
+  playersPerTeam: number,
+  endRow: number
 ): void {
   const playerNames = displayNames(team, playersPerTeam);
   const labelColumn = side === "left" ? "B" : "K";
@@ -191,7 +203,8 @@ function writeSideSummary(
       playerColumn,
       firstStatColumn,
       makeColumn,
-      playerNames
+      playerNames,
+      endRow
     );
   } else {
     writeTeamSummary(
@@ -201,7 +214,8 @@ function writeSideSummary(
       playerColumn,
       firstStatColumn,
       makeColumn,
-      playerNames
+      playerNames,
+      endRow
     );
   }
 
@@ -219,7 +233,8 @@ function writeTwoPlayerSummary(
   playerColumn: string,
   firstStatColumn: string,
   makeColumn: string,
-  playerNames: readonly string[]
+  playerNames: readonly string[],
+  endRow: number
 ): void {
   for (let slot = 1; slot <= 2; slot += 1) {
     const row = slot + 2;
@@ -236,7 +251,7 @@ function writeTwoPlayerSummary(
       const column = columnAt(firstStatColumn, statIndex);
       const parity = slot === 1 ? "=0" : "=1";
       worksheet.getCell(`${column}${row}`).value = {
-        formula: `SUMPRODUCT((${column}$10:${column}$89<>\"\")*(MOD(ROW(${column}$10:${column}$89),2)${parity}))`,
+        formula: `SUMPRODUCT((${column}$10:${column}$${endRow}<>\"\")*(MOD(ROW(${column}$10:${column}$${endRow}),2)${parity}))`,
         result: 0
       };
     }
@@ -262,7 +277,8 @@ function writeTeamSummary(
   playerColumn: string,
   firstStatColumn: string,
   makeColumn: string,
-  playerNames: readonly string[]
+  playerNames: readonly string[],
+  endRow: number
 ): void {
   worksheet.getCell(`${labelColumn}3`).value = "Team totals:";
   worksheet.getCell(`${labelColumn}3`).font = { name: "Arial", bold: true };
@@ -272,7 +288,7 @@ function writeTeamSummary(
   for (let statIndex = 0; statIndex < 7; statIndex += 1) {
     const column = columnAt(firstStatColumn, statIndex);
     worksheet.getCell(`${column}3`).value = {
-      formula: `COUNTIF(${column}$10:${column}$89,"<>")`,
+      formula: `COUNTIF(${column}$10:${column}$${endRow},"<>")`,
       result: 0
     };
   }
@@ -318,7 +334,8 @@ function writeStatHeader(
 function writeShotGrid(
   worksheet: Worksheet,
   teams: readonly [CanonicalWorkbookTeamInput, CanonicalWorkbookTeamInput] | undefined,
-  playersPerTeam: number
+  playersPerTeam: number,
+  endRow: number
 ): void {
   CANONICAL_SCORECARD_HEADERS.forEach((header, index) => {
     writeGridHeader(worksheet, CANONICAL_SCORECARD.leftHeaders[index], header, index);
@@ -327,7 +344,7 @@ function writeShotGrid(
   const leftPlayerNames = displayNames(teams?.[0], playersPerTeam);
   const rightPlayerNames = displayNames(teams?.[1], playersPerTeam);
 
-  for (let row = 10; row <= 89; row += 1) {
+  for (let row = 10; row <= endRow; row += 1) {
     const playerIndex = (row - 10) % playersPerTeam;
     const shotNumber = Math.floor((row - 10) / playersPerTeam) + 1;
     const leftDisplayRow = 20 + playerIndex;
@@ -380,11 +397,25 @@ function styleShotRow(worksheet: Worksheet, row: number): void {
   for (const column of ["E", "N"]) {
     worksheet.getCell(`${column}${row}`).fill = solidFill(MAKE_FILL);
   }
+  for (const column of [
+    ...CANONICAL_SCORECARD.markerColumns.left,
+    ...CANONICAL_SCORECARD.markerColumns.right
+  ]) {
+    worksheet.getCell(`${column}${row}`).dataValidation = {
+      type: "list",
+      allowBlank: true,
+      showErrorMessage: true,
+      errorTitle: "Invalid score marker",
+      error: "Enter X or leave the cell blank.",
+      formulae: ['"X"']
+    };
+  }
 }
 
 function writeLocalMetadata(
   worksheet: Worksheet,
-  input: ScorecardBuildInput
+  input: ScorecardBuildInput,
+  endRow: number
 ): void {
   const match = input.match;
   const teams = input.teams;
@@ -414,6 +445,8 @@ function writeLocalMetadata(
   });
   worksheet.getCell("V17").value = "playersPerTeam";
   worksheet.getCell("W17").value = input.playersPerTeam;
+  worksheet.getCell("V18").value = "scorecardEndRow";
+  worksheet.getCell("W18").value = endRow;
 
   const leftPlayerNames = displayNames(teams?.[0], input.playersPerTeam);
   const rightPlayerNames = displayNames(teams?.[1], input.playersPerTeam);
@@ -427,6 +460,10 @@ function writeLocalMetadata(
       `team2PlayerSlot${slot}DisplayName`;
     worksheet.getCell(`W${rightRow}`).value = rightPlayerNames[slot - 1] ?? null;
   }
+  worksheet.getCell("V37").value = "phaseTransitions";
+  worksheet.getCell("W37").value = JSON.stringify(
+    input.match?.scorecardSource?.phaseTransitions ?? []
+  );
 }
 
 function writeParticipantDirectory(
@@ -484,4 +521,17 @@ function solidFill(argb: string): {
   fgColor: { argb: string };
 } {
   return { type: "pattern", pattern: "solid", fgColor: { argb } };
+}
+
+function scorecardEndRow(match: CanonicalWorkbookMatchInput | undefined): number {
+  const required = Math.max(
+    CANONICAL_SCORECARD.legacyEndRow,
+    ...(match?.scorecardSource?.rows.map((row) => row.worksheetRow) ?? [])
+  );
+  if (!Number.isSafeInteger(required) ||
+      required < CANONICAL_SCORECARD.legacyEndRow ||
+      required > CANONICAL_WORKBOOK_LIMITS.maximumScorecardRows) {
+    throw new Error("Canonical scorecard rows exceed Excel's supported row range.");
+  }
+  return required;
 }

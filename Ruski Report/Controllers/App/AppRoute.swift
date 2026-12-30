@@ -6,6 +6,7 @@
 import Foundation
 
 enum AppRoute: Hashable {
+    case scoring
     case tournamentHistory
     case tournament(id: TournamentPreview.ID)
     case match(MatchRouteContext)

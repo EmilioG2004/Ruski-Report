@@ -239,7 +239,8 @@ func canonicalRealtimeUpdate(
     type: RealtimeUpdateType = .tournamentUpdated,
     tournamentId: String = publicTournamentId,
     matchId: String? = nil,
-    projectionVersion: Int64?
+    projectionVersion: Int64?,
+    metadata: [String: JSONValue]? = nil
 ) -> RealtimeUpdate {
     RealtimeUpdate(
         id: "canonical-live-\(projectionVersion.map { String($0) } ?? "absent")",
@@ -249,6 +250,6 @@ func canonicalRealtimeUpdate(
         occurredAt: "2027-06-21T19:00:00.000Z",
         version: nil,
         projectionVersion: projectionVersion,
-        metadata: nil
+        metadata: metadata
     )
 }

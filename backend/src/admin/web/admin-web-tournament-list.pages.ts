@@ -22,6 +22,7 @@ export function renderTournamentListPage(input: {
   csrfToken: string;
   tournaments: readonly AdminTournamentSummaryResponse[];
   published?: boolean;
+  scoringEnabled?: boolean;
 }): string {
   const rows = input.tournaments.length === 0
     ? `<p>No tournaments have been created.</p>`
@@ -38,6 +39,7 @@ export function renderTournamentListPage(input: {
     csrfToken: input.csrfToken,
     content: `<div class="actions">
       <div><p class="eyebrow">Administrator home</p><h1>Tournaments</h1></div>
+      ${input.scoringEnabled ? `<a class="button secondary" href="${ADMIN_WEB_ROOT}/scorekeepers">Manage scorekeepers</a>` : ""}
       <a class="button" href="${ADMIN_WEB_ROOT}/tournaments/new">Create tournament</a>
     </div>
     ${input.published ? `<p class="notice" role="status">Tournament setup published successfully.</p>` : ""}

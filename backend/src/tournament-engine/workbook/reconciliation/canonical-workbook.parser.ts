@@ -10,15 +10,18 @@ import {
 import {
   CANONICAL_SCORECARD,
   CANONICAL_SCORECARD_HEADERS,
-  CANONICAL_SCORECARD_LAYOUT_VERSION,
   CANONICAL_SCORECARD_METADATA_KEYS,
   CANONICAL_SCORECARD_STATUS_VALUES,
   CANONICAL_WORKBOOK_LIMITS,
   CANONICAL_WORKBOOK_MAGIC,
-  CANONICAL_WORKBOOK_SCHEMA_VERSION,
   CANONICAL_WORKBOOK_SHEETS,
-  CanonicalScorecardStatus
+  CanonicalScorecardStatus,
+  isSupportedCanonicalWorkbookVersion
 } from "../schema";
+import type {
+  CanonicalWorkbookPhaseTransition,
+  CanonicalWorkbookRowProvenance
+} from "../generation/types";
 import { CanonicalWorkbookSafetyError } from "./errors";
 import {
   ParsedWorkbookShotRow,
@@ -208,8 +211,9 @@ function validateControl(
   const generationRevision = integer(values.generationRevision);
   const checks: Array<[boolean, string, string]> = [
     [values.magic === CANONICAL_WORKBOOK_MAGIC, "WORKBOOK_MAGIC_MISMATCH", "Workbook magic is invalid."],
-    [schemaVersion === CANONICAL_WORKBOOK_SCHEMA_VERSION, "WORKBOOK_SCHEMA_MISMATCH", "Workbook schema version is unsupported."],
-    [layoutVersion === CANONICAL_SCORECARD_LAYOUT_VERSION, "SCORECARD_LAYOUT_MISMATCH", "Scorecard layout version is unsupported."],
+    [schemaVersion !== undefined && layoutVersion !== undefined &&
+      isSupportedCanonicalWorkbookVersion(schemaVersion, layoutVersion),
+    "WORKBOOK_SCHEMA_MISMATCH", "Workbook schema/layout version is unsupported."],
     [isStableUuid(tournamentId ?? ""), "WORKBOOK_TOURNAMENT_ID_INVALID", "Workbook tournament identity is invalid."],
     [isStableUuid(generationId ?? ""), "WORKBOOK_GENERATION_ID_INVALID", "Workbook generation identity is invalid."],
     [generationRevision !== undefined && generationRevision > 0, "WORKBOOK_GENERATION_REVISION_INVALID", "Workbook generation revision is invalid."],
@@ -421,15 +425,35 @@ function parseScorecard(
     ));
   }
   const playersPerTeam = parsePlayersPerTeam(worksheet, issues);
+  const workbookSchemaVersion = integer(metadata.workbookSchemaVersion) ?? 0;
+  const scorecardLayoutVersion = integer(metadata.scorecardLayoutVersion) ?? 0;
+  const scorecardEndRow = parseScorecardEndRow(
+    worksheet,
+    workbookSchemaVersion,
+    scorecardLayoutVersion,
+    issues
+  );
   const matchId = optionalStableId(text(metadata.matchId), "match", issues, worksheet, "matchId");
   const podId = optionalStableId(text(metadata.podId), "pod", issues, worksheet, "podId");
   const team1Id = optionalStableId(text(metadata.team1Id), "tournament_team", issues, worksheet, "team1Id");
   const team2Id = optionalStableId(text(metadata.team2Id), "tournament_team", issues, worksheet, "team2Id");
   const participants = parseParticipantDirectory(worksheet, playersPerTeam, issues);
-  const rows = parseShotRows(worksheet, playersPerTeam, issues);
+  const rows = parseShotRows(
+    worksheet,
+    playersPerTeam,
+    scorecardEndRow,
+    scorecardLayoutVersion,
+    issues
+  );
+  const phaseTransitions = parsePhaseTransitions(
+    worksheet,
+    scorecardLayoutVersion,
+    issues
+  );
   const formulaSummaryObservations = parseFormulaSummaryObservations(
     worksheet,
-    playersPerTeam
+    playersPerTeam,
+    scorecardEndRow
   );
   validateSheetMetadata(
     metadata,
@@ -448,6 +472,9 @@ function parseScorecard(
     worksheetName: worksheet.name,
     sheetId: text(metadata.sheetId) ?? "",
     sheetKind,
+    workbookSchemaVersion,
+    scorecardLayoutVersion,
+    scorecardEndRow,
     status,
     playersPerTeam,
     matchId,
@@ -459,6 +486,7 @@ function parseScorecard(
       : [team1Id, team2Id],
     participants,
     rows,
+    phaseTransitions,
     formulaSummaryObservations,
     issues
   };
@@ -478,7 +506,8 @@ const SUMMARY_COUNT_METRICS: readonly WorkbookFormulaSummaryMetric[] = [
 
 function parseFormulaSummaryObservations(
   worksheet: Worksheet,
-  playersPerTeam: number
+  playersPerTeam: number,
+  scorecardEndRow: number
 ): WorkbookFormulaSummaryObservation[] {
   return ([
     [1, "D", "E"],
@@ -493,7 +522,7 @@ function parseFormulaSummaryObservations(
           const column = columnAt(firstStatColumn, metricIndex);
           return formulaSummaryObservation(
             worksheet.getCell(`${column}${summaryRow}`),
-            `SUMPRODUCT((${column}$10:${column}$89<>\"\")*(MOD(ROW(${column}$10:${column}$89),2)${parity}))`,
+            `SUMPRODUCT((${column}$10:${column}$${scorecardEndRow}<>\"\")*(MOD(ROW(${column}$10:${column}$${scorecardEndRow}),2)${parity}))`,
             sideNumber,
             "player",
             metric,
@@ -518,7 +547,7 @@ function parseFormulaSummaryObservations(
       const column = columnAt(firstStatColumn, metricIndex);
       return formulaSummaryObservation(
         worksheet.getCell(`${column}3`),
-        `COUNTIF(${column}$10:${column}$89,\"<>\")`,
+        `COUNTIF(${column}$10:${column}$${scorecardEndRow},\"<>\")`,
         sideNumber,
         "team",
         metric
@@ -615,6 +644,172 @@ function parsePlayersPerTeam(
   return playersPerTeam;
 }
 
+function parseScorecardEndRow(
+  worksheet: Worksheet,
+  workbookSchemaVersion: number,
+  scorecardLayoutVersion: number,
+  issues: WorkbookIssue[]
+): number {
+  if (workbookSchemaVersion === 1 && scorecardLayoutVersion === 1) {
+    return CANONICAL_SCORECARD.legacyEndRow;
+  }
+  const key = readPrimitive(
+    worksheet.getCell("V18"), issues, sheetPath(worksheet, "V18")
+  );
+  const value = integer(readPrimitive(
+    worksheet.getCell("W18"), issues, sheetPath(worksheet, "W18")
+  ));
+  if (key !== "scorecardEndRow" || value === undefined ||
+      value < CANONICAL_SCORECARD.legacyEndRow ||
+      value > CANONICAL_WORKBOOK_LIMITS.maximumScorecardRows) {
+    issues.push(error(
+      "SCORECARD_ROW_BOUND_INVALID",
+      "Scorecard v2 requires a trusted end row within Excel's row range.",
+      sheetPath(worksheet, "V18:W18")
+    ));
+    return CANONICAL_SCORECARD.legacyEndRow;
+  }
+  if (worksheet.actualRowCount < value) {
+    issues.push(error(
+      "SCORECARD_ROW_BOUND_UNMATERIALIZED",
+      "Scorecard v2 end-row metadata exceeds the worksheet's materialized rows.",
+      sheetPath(worksheet, "V18:W18")
+    ));
+    return CANONICAL_SCORECARD.legacyEndRow;
+  }
+  return value;
+}
+
+function parsePhaseTransitions(
+  worksheet: Worksheet,
+  scorecardLayoutVersion: number,
+  issues: WorkbookIssue[]
+): CanonicalWorkbookPhaseTransition[] {
+  if (scorecardLayoutVersion < 2) return [];
+  const path = sheetPath(worksheet, "V37:W37");
+  const key = readPrimitive(worksheet.getCell("V37"), issues, path);
+  const raw = readPrimitive(worksheet.getCell("W37"), issues, path);
+  if (key !== "phaseTransitions" || typeof raw !== "string") {
+    issues.push(error(
+      "SCORECARD_PHASE_METADATA_INVALID",
+      "Scorecard v2 phase-transition metadata is missing.",
+      path
+    ));
+    return [];
+  }
+  let values: unknown;
+  try {
+    values = JSON.parse(raw) as unknown;
+  } catch {
+    values = null;
+  }
+  if (!Array.isArray(values)) {
+    issues.push(error(
+      "SCORECARD_PHASE_METADATA_INVALID",
+      "Scorecard phase-transition metadata must be a JSON array.",
+      path
+    ));
+    return [];
+  }
+  const ids = new Set<string>();
+  const sequences = new Set<number>();
+  return values.flatMap((value, index) => {
+    if (!isPlainRecord(value) ||
+        !isStableUuid(text(value.occurrenceId) ?? "") ||
+        integer(value.sequence) === undefined || Number(value.sequence) <= 0 ||
+        !isPlainRecord(value.toPhase) ||
+        !(value.fromPhase === null || isPlainRecord(value.fromPhase)) ||
+        !(value.selectedTeamId === null ||
+          isStableUuid(text(value.selectedTeamId) ?? "")) ||
+        ids.has(String(value.occurrenceId)) ||
+        sequences.has(Number(value.sequence))) {
+      issues.push(error(
+        "SCORECARD_PHASE_METADATA_INVALID",
+        `Scorecard phase transition ${index + 1} is invalid or duplicated.`,
+        path
+      ));
+      return [];
+    }
+    ids.add(String(value.occurrenceId));
+    sequences.add(Number(value.sequence));
+    return [{
+      occurrenceId: String(value.occurrenceId),
+      sequence: Number(value.sequence),
+      fromPhase: value.fromPhase as Readonly<Record<string, unknown>> | null,
+      toPhase: value.toPhase as Readonly<Record<string, unknown>>,
+      selectedTeamId: value.selectedTeamId === null
+        ? null
+        : String(value.selectedTeamId)
+    }];
+  }).sort((left, right) => left.sequence - right.sequence);
+}
+
+function parseRowProvenance(
+  cell: Cell,
+  issues: WorkbookIssue[],
+  path: string
+): CanonicalWorkbookRowProvenance | undefined {
+  const raw = readPrimitive(cell, issues, path);
+  if (raw === null) return undefined;
+  if (typeof raw !== "string") {
+    issues.push(error(
+      "SCORECARD_ROW_PROVENANCE_INVALID",
+      "Scorecard occurrence provenance must be JSON text.",
+      path
+    ));
+    return undefined;
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(raw) as unknown;
+  } catch {
+    value = null;
+  }
+  const allowed = new Set([
+    "shotOccurrenceId", "vomOccurrenceId", "shotSequence", "vomSequence",
+    "phase", "overtimeRound", "turnNumber", "teamTurnOrder",
+    "shotInTeamTurn", "sourceWorksheetRow"
+  ]);
+  if (!isPlainRecord(value) ||
+      Object.keys(value).some((key) => !allowed.has(key)) ||
+      !optionalUuid(value.shotOccurrenceId) ||
+      !optionalUuid(value.vomOccurrenceId) ||
+      !optionalPositiveInteger(value.shotSequence) ||
+      !optionalPositiveInteger(value.vomSequence) ||
+      !(value.phase === undefined || (
+        typeof value.phase === "string" && value.phase.trim().length > 0
+      )) ||
+      !optionalNonnegativeInteger(value.overtimeRound) ||
+      !optionalPositiveInteger(value.turnNumber) ||
+      !optionalPositiveInteger(value.teamTurnOrder) ||
+      !optionalPositiveInteger(value.shotInTeamTurn) ||
+      !optionalPositiveInteger(value.sourceWorksheetRow)) {
+    issues.push(error(
+      "SCORECARD_ROW_PROVENANCE_INVALID",
+      "Scorecard occurrence provenance is malformed.",
+      path
+    ));
+    return undefined;
+  }
+  return value as CanonicalWorkbookRowProvenance;
+}
+
+function optionalUuid(value: unknown): boolean {
+  return value === undefined || (typeof value === "string" && isStableUuid(value));
+}
+
+function optionalPositiveInteger(value: unknown): boolean {
+  return value === undefined || (Number.isSafeInteger(value) && Number(value) > 0);
+}
+
+function optionalNonnegativeInteger(value: unknown): boolean {
+  return value === undefined || (Number.isSafeInteger(value) && Number(value) >= 0);
+}
+
+function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 function validateSheetScope(
   metadata: Readonly<Record<string, unknown>>,
   input: ParseCanonicalWorkbookInput,
@@ -663,8 +858,12 @@ function validateSheetMetadata(
   const validDigest = /^[a-f0-9]{64}$/.test(text(metadata.generationSourceDigest) ?? "");
   const commonValid =
     metadata.magic === CANONICAL_WORKBOOK_MAGIC &&
-    integer(metadata.workbookSchemaVersion) === CANONICAL_WORKBOOK_SCHEMA_VERSION &&
-    integer(metadata.scorecardLayoutVersion) === CANONICAL_SCORECARD_LAYOUT_VERSION &&
+    integer(metadata.workbookSchemaVersion) !== undefined &&
+    integer(metadata.scorecardLayoutVersion) !== undefined &&
+    isSupportedCanonicalWorkbookVersion(
+      integer(metadata.workbookSchemaVersion)!,
+      integer(metadata.scorecardLayoutVersion)!
+    ) &&
     isStableUuid(text(metadata.tournamentId) ?? "") &&
     isStableUuid(text(metadata.generationId) ?? "") &&
     integer(metadata.generationRevision) !== undefined &&
@@ -767,13 +966,15 @@ function parseParticipantDirectory(
 function parseShotRows(
   worksheet: Worksheet,
   playersPerTeam: number,
+  scorecardEndRow: number,
+  scorecardLayoutVersion: number,
   issues: WorkbookIssue[]
 ): ParsedWorkbookShotRow[] {
   return ([
     [1, CANONICAL_SCORECARD.leftShotRows, CANONICAL_SCORECARD.markerColumns.left],
     [2, CANONICAL_SCORECARD.rightShotRows, CANONICAL_SCORECARD.markerColumns.right]
   ] as const).flatMap(([sideNumber, layout, markerColumns]) =>
-    Array.from({ length: layout.end - layout.start + 1 }, (_, offset) => {
+    Array.from({ length: scorecardEndRow - layout.start + 1 }, (_, offset) => {
       const row = layout.start + offset;
       const shotCell = `${layout.shotColumn}${row}`;
       const shooterCell = `${layout.shooterColumn}${row}`;
@@ -825,6 +1026,20 @@ function parseShotRows(
         ));
       }
       const [miss, make, splashOut, guy, tri, di, vom] = markerValues;
+      const provenance = scorecardLayoutVersion < 2
+        ? undefined
+        : parseRowProvenance(
+          worksheet.getCell(`${sideNumber === 1
+            ? CANONICAL_SCORECARD.rowProvenanceColumns.left
+            : CANONICAL_SCORECARD.rowProvenanceColumns.right}${row}`),
+          issues,
+          sheetPath(
+            worksheet,
+            `${sideNumber === 1
+              ? CANONICAL_SCORECARD.rowProvenanceColumns.left
+              : CANONICAL_SCORECARD.rowProvenanceColumns.right}${row}`
+          )
+        );
       validateMarkerCombination(
         { miss, make, splashOut, guy, tri, di, vom },
         issues,
@@ -835,7 +1050,8 @@ function parseShotRows(
         worksheetRow: row,
         shotNumber,
         observedShooter: shooter,
-        markers: { miss, make, splashOut, guy, tri, di, vom }
+        markers: { miss, make, splashOut, guy, tri, di, vom },
+        ...(provenance === undefined ? {} : { provenance })
       };
     })
   );

@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import { loadDatabaseConfig } from "../../config/database.config";
 import { PostgresDatabase } from "../../database";
 import { MigrationRunner } from "../../database/migration-runner";
@@ -125,6 +127,40 @@ postgresDescribe("PostgreSQL persistence", () => {
       name: sampleTournament.name,
       version: 3
     });
+  });
+
+  it("keeps the previous legacy snapshot when that tournament has a native writer", async () => {
+    await publishSnapshot(createSnapshot("before-native-writer"));
+    const tournamentId = randomUUID();
+    const podId = randomUUID();
+    const matchId = randomUUID();
+    await database.query(`
+      INSERT INTO engine_tournaments (id, public_key, game_type, year, name)
+      VALUES ($1, $2, 'ruski', $3, $4)
+    `, [tournamentId, sampleTournament.id, sampleTournament.year, sampleTournament.name]);
+    await database.query(`
+      INSERT INTO engine_pods (id, tournament_id, public_key, sequence, name, normalized_name)
+      VALUES ($1, $2, 'legacy-guard-pod', 1, 'Fixture Pod', 'fixture pod')
+    `, [podId, tournamentId]);
+    await database.query(`
+      INSERT INTO engine_matches (id, tournament_id, public_key, stage, pod_id, sequence, status)
+      VALUES ($1, $2, $3, 'pod_play', $4, 1, 'scheduled')
+    `, [matchId, tournamentId, sampleMatchDetail.id, podId]);
+    await database.query(`
+      INSERT INTO engine_match_writer_leases (match_id, mode, holder_id, fencing_token, acquired_at, expires_at)
+      VALUES ($1, 'in_app_live', 'fixture-writer', 1, now(), now() + interval '2 minutes')
+    `, [matchId]);
+
+    const replacement = createSnapshot("blocked-native-writer", 4);
+    const result = await transactions.runInTransaction(
+      (transaction) => snapshots.publishSnapshot(replacement, transaction)
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "conflict", metadata: { reason: "native_scoring_source" } }
+    });
+    const active = await reads.findActiveTournament({ gameType: "ruski" });
+    expect(active.ok && active.value?.version).toBe(3);
   });
 
   it("preserves comments when a new snapshot becomes active", async () => {

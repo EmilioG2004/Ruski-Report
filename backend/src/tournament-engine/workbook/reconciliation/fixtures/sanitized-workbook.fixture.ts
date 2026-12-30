@@ -37,7 +37,14 @@ export async function createSanitizedPlayerCountWorkbookFixture(
   return createFixture(playersPerTeam);
 }
 
-async function createFixture(playersPerTeam: number): Promise<SanitizedWorkbookFixture> {
+export async function createSanitizedDynamicWorkbookFixture(): Promise<SanitizedWorkbookFixture> {
+  return createFixture(2, true);
+}
+
+async function createFixture(
+  playersPerTeam: number,
+  dynamic = false
+): Promise<SanitizedWorkbookFixture> {
   const tournamentId = stable(1, "tournament");
   const podId = stable(2, "pod");
   const teamIds = [
@@ -63,10 +70,13 @@ async function createFixture(playersPerTeam: number): Promise<SanitizedWorkbookF
       }))
   }));
   const matchIds = [stable(20, "match"), stable(21, "match")] as const;
-  const matches = [
+  const scheduledMatches = [
     podMatch(matchIds[0], podId, 1, teamIds[0], teamIds[1]),
     podMatch(matchIds[1], podId, 2, teamIds[1], teamIds[2])
   ];
+  const matches = dynamic
+    ? [dynamicMatch(scheduledMatches[0], teams), scheduledMatches[1]]
+    : scheduledMatches;
   const input: CanonicalWorkbookGenerationInput = {
     generation: {
       id: rawUuid(30),
@@ -117,10 +127,10 @@ async function createFixture(playersPerTeam: number): Promise<SanitizedWorkbookF
       generationSourceDigest: input.generation.sourceDigest
     },
     manifest,
-    matches: matches.map((match) => ({
+    matches: matches.map((match, index) => ({
       matchId: match.id,
-      matchRowVersion: 1,
-      canonicalStatus: "scheduled",
+      matchRowVersion: dynamic && index === 0 ? 2 : 1,
+      canonicalStatus: dynamic && index === 0 ? "in_progress" : "scheduled",
       stage: match.stage,
       podId: match.podId,
       teamIds: match.participantTeamIds,
@@ -164,7 +174,7 @@ export function copyBlankWorksheet(workbook: Workbook, name: string): Worksheet 
   }
   const copy = workbook.addWorksheet(name);
   for (let row = 1; row <= 89; row += 1) {
-    for (let column = 1; column <= 27; column += 1) {
+    for (let column = 1; column <= 29; column += 1) {
       const sourceCell = source.getCell(row, column);
       const targetCell = copy.getCell(row, column);
       targetCell.value = sourceCell.value;
@@ -208,6 +218,71 @@ function podMatch(
     roundNumber: sequence,
     gameNumberForPair: 1,
     participantTeamIds: [firstTeamId, secondTeamId] as const
+  };
+}
+
+function dynamicMatch(
+  match: ReturnType<typeof podMatch>,
+  teams: CanonicalWorkbookGenerationInput["teams"]
+) {
+  const participantTeam = (teamId: TournamentTeamId) => {
+    const team = teams.find((candidate) => candidate.id === teamId);
+    if (team === undefined) throw new Error("Dynamic fixture team is missing.");
+    return { teamId, players: team.players };
+  };
+  const participantTeams = [
+    participantTeam(match.participantTeamIds[0]),
+    participantTeam(match.participantTeamIds[1])
+  ] as const;
+  return {
+    ...match,
+    participantRosters: participantTeams,
+    scorecardSource: {
+      status: "LIVE GAME" as const,
+      rows: Array.from({ length: 85 }, (_, offset) => {
+        const worksheetRow = 10 + offset;
+        const rosterSlot = offset % 2 + 1;
+        const player = participantTeams[0].players[rosterSlot - 1]!;
+        return {
+          sideNumber: 1 as const,
+          worksheetRow,
+          shotNumber: Math.floor(offset / 2) + 1,
+          playerId: player.id,
+          rosterMembershipId: player.rosterMembershipId,
+          rosterSlot,
+          markers: {
+            miss: offset % 3 === 0,
+            make: offset % 3 !== 0,
+            splashOut: false,
+            guy: false,
+            tri: false,
+            di: false,
+            vom: offset === 84
+          },
+          provenance: {
+            shotOccurrenceId: rawUuid(1_000 + offset),
+            shotSequence: offset + 2,
+            phase: offset < 60 ? "normal" : "overtime",
+            overtimeRound: offset < 60 ? 0 : offset < 74 ? 1 : 2,
+            turnNumber: Math.floor(offset / 2) + 1,
+            teamTurnOrder: 1,
+            shotInTeamTurn: rosterSlot
+          }
+        };
+      }),
+      phaseTransitions: [0, 1, 2].map((overtimeRound, index) => ({
+        occurrenceId: rawUuid(2_000 + index),
+        sequence: index === 0 ? 1 : index === 1 ? 62 : 76,
+        fromPhase: index === 0
+          ? null
+          : { kind: index === 1 ? "normal" : "overtime", overtimeRound: index - 1 },
+        toPhase: {
+          kind: overtimeRound === 0 ? "normal" : "overtime",
+          overtimeRound
+        },
+        selectedTeamId: null
+      }))
+    }
   };
 }
 

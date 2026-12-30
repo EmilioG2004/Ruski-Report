@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { PostgresDatabase } from "../../database";
 import { TransactionContext } from "../../repositories/transaction";
 import {
+  isStableUuid,
   MatchId,
   parseStableUuid,
   PodId,
@@ -83,6 +84,7 @@ import {
   ReplaceStartedDependentMatchInput,
   ReplaceStartedDependentMatchResult,
   ResolveBracketMatchInput,
+  ResolveBracketMatchInTransactionInput,
   ResolveBracketMatchResult,
   ResolveGlobalSeedTieInput,
   GlobalSeedReviewResult,
@@ -332,6 +334,7 @@ async function safeAudit(
     matchId?: MatchId;
     commandType: string;
     actorId?: string;
+    actorKind?: "administrator" | "scorekeeper";
     occurredAt: string;
     details: Record<string, unknown>;
   }
@@ -341,7 +344,7 @@ async function safeAudit(
     commandType: input.commandType,
     actor: input.actorId === undefined
       ? { kind: "system" }
-      : { kind: "administrator", id: input.actorId },
+      : { kind: input.actorKind ?? "administrator", id: input.actorId },
     occurredAt: input.occurredAt,
     details: input.details
   }, input.matchId);
@@ -788,6 +791,121 @@ interface ProgressionBracketSlotRow {
   team_name: string | null;
   source_bracket_match_id: string | null;
   seed: number | null;
+}
+
+interface PinnedLiveStandingTeam {
+  readonly score: number;
+  readonly makes: number;
+  readonly attempts: number;
+  readonly cupsScored: number;
+  readonly cupsAgainst: number;
+}
+
+interface PinnedLiveStandingSource {
+  readonly provenance: {
+    readonly sessionId: string;
+    readonly currentVersion: number;
+  };
+  readonly teams: ReadonlyMap<string, PinnedLiveStandingTeam>;
+}
+
+interface LiveStandingSourceRow {
+  readonly live_session_id: string | null;
+  readonly live_current_version: string | number | null;
+  readonly live_current_state: unknown | null;
+}
+
+function pinnedLiveStandingSource(
+  row: LiveStandingSourceRow,
+  teamIds: readonly string[]
+): PinnedLiveStandingSource | undefined {
+  if (row.live_session_id === null && row.live_current_version === null &&
+      row.live_current_state === null) {
+    return undefined;
+  }
+  const sessionId = row.live_session_id;
+  const currentVersion = Number(row.live_current_version);
+  if (typeof sessionId !== "string" || !isStableUuid(sessionId) ||
+      !Number.isSafeInteger(currentVersion) ||
+      currentVersion <= 0 || row.live_current_state === null) {
+    invariant("Live standings source provenance is invalid.");
+  }
+  const state = liveRecord(row.live_current_state, "state");
+  if (state.sessionId !== sessionId || state.version !== currentVersion ||
+      state.status !== "in_progress" || state.scoreAvailability !== "partial") {
+    invariant("Live standings source does not match its pinned session state.");
+  }
+  const result = liveRecord(state.result, "state.result");
+  const scores = liveArray(result.scores, "state.result.scores");
+  const reduction = liveRecord(result.reduction, "state.result.reduction");
+  const reductions = liveArray(reduction.teams, "state.result.reduction.teams");
+  const scoreByTeam = new Map<string, number>();
+  for (const [index, value] of scores.entries()) {
+    const score = liveRecord(value, `state.result.scores[${index}]`);
+    const teamId = score.teamId;
+    const teamScore = score.score;
+    if (typeof teamId !== "string" || !isStableUuid(teamId) ||
+        !liveNonnegativeInteger(teamScore) || scoreByTeam.has(teamId)) {
+      invariant("Live standings scores are invalid.");
+    }
+    scoreByTeam.set(teamId, teamScore);
+  }
+  const totalsByTeam = new Map<string, {
+    readonly makes: number;
+    readonly attempts: number;
+    readonly cupsScored: number;
+  }>();
+  for (const [index, value] of reductions.entries()) {
+    const team = liveRecord(value, `state.result.reduction.teams[${index}]`);
+    const totals = liveRecord(team.totals, `state.result.reduction.teams[${index}].totals`);
+    const teamId = team.teamId;
+    const makes = totals.makes;
+    const attempts = totals.attempts;
+    const cupsScored = totals.cupsScored;
+    if (typeof teamId !== "string" || !isStableUuid(teamId) ||
+        !liveNonnegativeInteger(makes) ||
+        !liveNonnegativeInteger(attempts) ||
+        !liveNonnegativeInteger(cupsScored) || makes > attempts ||
+        totalsByTeam.has(teamId)) {
+      invariant("Live standings team totals are invalid.");
+    }
+    totalsByTeam.set(teamId, { makes, attempts, cupsScored });
+  }
+  const expectedTeamIds = [...new Set(teamIds)];
+  if (expectedTeamIds.length !== 2 || scoreByTeam.size !== 2 ||
+      expectedTeamIds.some((teamId) => !scoreByTeam.has(teamId)) ||
+      [...scoreByTeam].some(([teamId]) => !expectedTeamIds.includes(teamId)) ||
+      [...totalsByTeam].some(([teamId]) => !expectedTeamIds.includes(teamId))) {
+    invariant("Live standings teams disagree with canonical match slots.");
+  }
+  const teams = new Map<string, PinnedLiveStandingTeam>();
+  for (const [index, teamId] of expectedTeamIds.entries()) {
+    const score = scoreByTeam.get(teamId);
+    const opponentScore = scoreByTeam.get(expectedTeamIds[index === 0 ? 1 : 0]!);
+    const totals = totalsByTeam.get(teamId) ?? { makes: 0, attempts: 0, cupsScored: 0 };
+    if (score === undefined || opponentScore === undefined ||
+        score !== totals.cupsScored) {
+      invariant("Live standings scores disagree with canonical team totals.");
+    }
+    teams.set(teamId, { score, cupsAgainst: opponentScore, ...totals });
+  }
+  return { provenance: { sessionId, currentVersion }, teams };
+}
+
+function liveRecord(value: unknown, path: string): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    invariant(`Pinned live scoring ${path} is invalid.`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function liveArray(value: unknown, path: string): readonly unknown[] {
+  if (!Array.isArray(value)) invariant(`Pinned live scoring ${path} is invalid.`);
+  return value;
+}
+
+function liveNonnegativeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
 export class PostgresTournamentProgressionRepository
@@ -2119,7 +2237,7 @@ implements TournamentProgressionRepositoryContract {
   }
 
   async resolveBracketMatchInTransaction(
-    input: ResolveBracketMatchInput,
+    input: ResolveBracketMatchInTransactionInput,
     transaction: TransactionContext
   ): Promise<ResolveBracketMatchResult> {
     const executor = engineExecutor(this.database, transaction);
@@ -2128,6 +2246,9 @@ implements TournamentProgressionRepositoryContract {
     assertTournamentVersion(tournament, input.expectedTournamentRowVersion);
     if (!["playoffs", "completed"].includes(tournament.lifecycle)) {
       invariant("Bracket matches may resolve only during playoffs.");
+    }
+    if (input.scorekeeperId !== undefined && tournament.lifecycle !== "playoffs") {
+      invariant("A scorekeeper cannot correct a completed bracket result.");
     }
     let expectedTournamentRowVersion = input.expectedTournamentRowVersion;
     if (tournament.lifecycle === "completed") {
@@ -2202,6 +2323,9 @@ implements TournamentProgressionRepositoryContract {
         "Winner correction affects a started dependent match; a confirmed replacement cascade is required."
       );
     }
+    if (prior !== undefined && input.scorekeeperId !== undefined) {
+      invariant("A scorekeeper cannot replace an existing bracket resolution.");
+    }
     const advancedToBracketMatchId = await this.persistBracketResolution(
       executor, input
     );
@@ -2226,7 +2350,10 @@ implements TournamentProgressionRepositoryContract {
       tournamentId: input.tournamentId,
       matchId: input.matchId,
       commandType: "bracket_match_resolved",
-      actorId: input.administratorId,
+      actorId: input.scorekeeperId ?? input.administratorId,
+      actorKind: input.scorekeeperId === undefined
+        ? "administrator"
+        : "scorekeeper",
       occurredAt: input.occurredAt,
       details: {
         bracketMatchId: input.bracketMatchId,
@@ -2943,7 +3070,7 @@ implements TournamentProgressionRepositoryContract {
         matchId: input.matchId,
         revisionId: input.revisionId,
         confirmationDigest: input.confirmationDigest,
-        actorId: input.actorId,
+        actor: { kind: "administrator", id: input.actorId },
         occurredAt: input.occurredAt
       }, transaction)
       : await (async (): Promise<RefreshProgressionAfterRevisionResult> => {
@@ -3019,6 +3146,10 @@ implements TournamentProgressionRepositoryContract {
     transaction: TransactionContext
   ): Promise<RefreshProgressionAfterRevisionResult> {
     const executor = engineExecutor(this.database, transaction);
+    const actor = input.actor ?? {
+      kind: "administrator" as const,
+      id: input.actorId
+    };
     await lockEngineTournament(executor, input.tournamentId);
     await lockEngineMatch(executor, input.matchId);
     const context = await readMatchContext(executor, input.tournamentId, input.matchId);
@@ -3073,6 +3204,9 @@ implements TournamentProgressionRepositoryContract {
           tournamentRowVersion: activated.tournamentRowVersion
         };
       }
+      if (actor.kind !== "administrator") {
+        invariant("A live scorekeeper cannot invalidate finalized pod standings.");
+      }
       const invalidated = await this.invalidatePodFinalizationInTransaction({
         invalidationId: randomUUID(),
         tournamentId: input.tournamentId,
@@ -3082,7 +3216,7 @@ implements TournamentProgressionRepositoryContract {
         correctionMatchId: input.matchId,
         correctionRevisionId: input.revisionId,
         confirmationDigest: input.confirmationDigest,
-        administratorId: input.actorId,
+        administratorId: actor.id,
         occurredAt: input.occurredAt,
         reason: "Active match revision changed finalized pod standings."
       }, transaction);
@@ -3132,6 +3266,9 @@ implements TournamentProgressionRepositoryContract {
           tournamentRowVersion: Number(context.tournament_row_version)
         };
       }
+      if (actor.kind !== "administrator") {
+        invariant("A live scorekeeper cannot invalidate a prior bracket resolution.");
+      }
       let expectedTournamentRowVersion = Number(context.tournament_row_version);
       if (context.lifecycle === "completed") {
         await executor.query(`
@@ -3170,7 +3307,7 @@ implements TournamentProgressionRepositoryContract {
         activeResolution.destination_bracket_match_id,
         activeResolution.destination_match_id, input.confirmationDigest,
         "Active playoff revision no longer identifies a winner.",
-        input.actorId, input.occurredAt
+        actor.id, input.occurredAt
       ]);
       await executor.query(`
         DELETE FROM engine_active_bracket_match_resolutions
@@ -3228,7 +3365,7 @@ implements TournamentProgressionRepositoryContract {
         tournamentId: input.tournamentId,
         matchId: input.matchId,
         commandType: "bracket_match_resolution_invalidated",
-        actorId: input.actorId,
+        actorId: actor.id,
         occurredAt: input.occurredAt,
         details: {
           bracketMatchId: context.bracket_match_id,
@@ -3266,7 +3403,9 @@ implements TournamentProgressionRepositoryContract {
       resolutionType: "match_result",
       matchStatus: context.status as "final" | "forfeited",
       confirmationDigest: input.confirmationDigest,
-      administratorId: input.actorId,
+      ...(actor.kind === "administrator"
+        ? { administratorId: actor.id }
+        : { scorekeeperId: actor.id }),
       occurredAt: input.occurredAt
     }, transaction);
     return {
@@ -3438,6 +3577,9 @@ implements TournamentProgressionRepositoryContract {
       revision_id: string | null;
       statistic_run_id: string | null;
       statistic_input_digest: string | null;
+      live_session_id: string | null;
+      live_current_version: string | number | null;
+      live_current_state: unknown | null;
       status: CalculatePodStandingsInput["matches"][number]["status"];
       score_availability: CalculatePodStandingsInput["matches"][number]["scoreAvailability"];
       side_number: 1 | 2;
@@ -3451,6 +3593,9 @@ implements TournamentProgressionRepositoryContract {
     }>(`
       SELECT match.id::text AS match_id, match.active_revision_id::text AS revision_id,
              match_run.statistic_run_id::text, run.input_digest AS statistic_input_digest,
+             live.id::text AS live_session_id,
+             live.current_version AS live_current_version,
+             live.current_state AS live_current_state,
              match.status, match.score_availability, slot.slot_number AS side_number,
              slot.team_id::text, revision_team.result, revision_team.score,
              max(value.value) FILTER (WHERE value.metric = 'makes') AS makes,
@@ -3462,6 +3607,18 @@ implements TournamentProgressionRepositoryContract {
       LEFT JOIN engine_match_revision_teams revision_team
         ON revision_team.revision_id = match.active_revision_id
        AND revision_team.team_id = slot.team_id
+      LEFT JOIN LATERAL (
+        SELECT session.id, session.current_version, session.current_state
+        FROM engine_live_scoring_sessions session
+        WHERE match.active_revision_id IS NULL
+          AND match.status = 'in_progress'
+          AND match.score_availability = 'partial'
+          AND session.tournament_id = match.tournament_id
+          AND session.match_id = match.id
+          AND session.status IN ('open', 'handed_off')
+          AND session.started_at IS NOT NULL
+        LIMIT 1
+      ) live ON true
       LEFT JOIN LATERAL (
         SELECT scoped.*
         FROM engine_canonical_statistic_run_scopes scoped
@@ -3479,7 +3636,8 @@ implements TournamentProgressionRepositoryContract {
        AND value.subject_id = slot.team_id
       WHERE match.tournament_id = $1::uuid AND match.pod_id = $2::uuid
       GROUP BY match.id, match.active_revision_id, match_run.statistic_run_id,
-               run.input_digest, slot.slot_number, slot.team_id,
+               run.input_digest, live.id, live.current_version,
+               live.current_state, slot.slot_number, slot.team_id,
                revision_team.result, revision_team.score
       ORDER BY match.sequence, slot.slot_number
     `, [tournamentId, podId])).rows;
@@ -3502,6 +3660,9 @@ implements TournamentProgressionRepositoryContract {
         if (first === undefined || rows.length !== 2) {
           invariant("Every pod match must have exactly two authoritative slots.");
         }
+        const liveSource = first.revision_id === null
+          ? pinnedLiveStandingSource(first, rows.map((row) => row.team_id))
+          : undefined;
         return {
           matchId: parseStableUuid(first.match_id, "match"),
           ...(first.revision_id === null ? {} : {
@@ -3513,17 +3674,23 @@ implements TournamentProgressionRepositoryContract {
           ...(first.statistic_input_digest === null ? {} : {
             statisticInputDigest: first.statistic_input_digest
           }),
+          ...(liveSource === undefined ? {} : {
+            liveSource: liveSource.provenance
+          }),
           status: first.status,
           scoreAvailability: first.score_availability,
-          teams: rows.map((row) => ({
-            teamId: parseStableUuid(row.team_id, "tournament_team"),
-            result: row.result ?? "pending",
-            score: row.score,
-            makes: Number(row.makes ?? 0),
-            attempts: Number(row.attempts ?? 0),
-            cupsScored: Number(row.cups_scored ?? 0),
-            cupsAgainst: Number(row.cups_against ?? 0)
-          })) as unknown as CalculatePodStandingsInput["matches"][number]["teams"]
+          teams: rows.map((row) => {
+            const liveTeam = liveSource?.teams.get(row.team_id);
+            return {
+              teamId: parseStableUuid(row.team_id, "tournament_team"),
+              result: row.result ?? "pending",
+              score: liveTeam?.score ?? row.score,
+              makes: liveTeam?.makes ?? Number(row.makes ?? 0),
+              attempts: liveTeam?.attempts ?? Number(row.attempts ?? 0),
+              cupsScored: liveTeam?.cupsScored ?? Number(row.cups_scored ?? 0),
+              cupsAgainst: liveTeam?.cupsAgainst ?? Number(row.cups_against ?? 0)
+            };
+          }) as unknown as CalculatePodStandingsInput["matches"][number]["teams"]
         };
       })
     };
@@ -4036,7 +4203,7 @@ implements TournamentProgressionRepositoryContract {
 
   private async persistBracketResolution(
     executor: EnginePostgresExecutor,
-    input: Omit<ResolveBracketMatchInput, "expectedTournamentRowVersion">
+    input: Omit<ResolveBracketMatchInTransactionInput, "expectedTournamentRowVersion">
       & {
         readonly advancementId?: string;
         readonly allowFrozenDestination?: boolean;
@@ -4072,16 +4239,17 @@ implements TournamentProgressionRepositoryContract {
       INSERT INTO engine_bracket_match_resolutions (
         id, tournament_id, bracket_match_id, match_id, revision_id,
         winner_team_id, resolution_type, match_status, confirmation_digest,
-        resolved_by_admin_id, resolved_at
+        resolved_by_admin_id, resolved_by_scorekeeper_id, resolved_at
       ) VALUES (
         $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid,
-        $6::uuid, $7, $8, $9, $10::uuid, $11
+        $6::uuid, $7, $8, $9, $10::uuid, $11::uuid, $12
       )
     `, [
       input.resolutionId, input.tournamentId, input.bracketMatchId,
       input.matchId ?? null, input.revisionId ?? null, input.winnerTeamId,
       input.resolutionType, input.matchStatus, input.confirmationDigest,
-      input.administratorId, input.occurredAt
+      input.administratorId ?? null, input.scorekeeperId ?? null,
+      input.occurredAt
     ]);
     await executor.query(`
       INSERT INTO engine_active_bracket_match_resolutions (
@@ -4101,16 +4269,17 @@ implements TournamentProgressionRepositoryContract {
         id, tournament_id, source_bracket_match_id, source_resolution_id,
         destination_bracket_match_id, destination_slot_number,
         winner_team_id, previous_team_id, confirmation_digest,
-        advanced_by_admin_id, advanced_at
+        advanced_by_admin_id, advanced_by_scorekeeper_id, advanced_at
       ) VALUES (
         $1::uuid, $2::uuid, $3::uuid, $4::uuid,
-        $5::uuid, $6, $7::uuid, $8::uuid, $9, $10::uuid, $11
+        $5::uuid, $6, $7::uuid, $8::uuid, $9, $10::uuid, $11::uuid, $12
       )
     `, [
       advancementId, input.tournamentId, input.bracketMatchId,
       input.resolutionId, destination.bracket_match_id,
       destination.slot_number, input.winnerTeamId, destination.team_id,
-      input.confirmationDigest, input.administratorId, input.occurredAt
+      input.confirmationDigest, input.administratorId ?? null,
+      input.scorekeeperId ?? null, input.occurredAt
     ]);
     await executor.query(`
       UPDATE engine_bracket_slots SET team_id = $3::uuid

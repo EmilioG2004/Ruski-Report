@@ -2,6 +2,7 @@ import {
   calculatePodStandings,
   PodStandingsValidationError
 } from "./pod-standings";
+import type { PodStandingMatchInput } from "./contracts";
 import {
   completeSanitizedRoundRobin,
   sanitizedBlockingMatch,
@@ -173,6 +174,87 @@ describe("pod standings", () => {
     expect(result.rows.find((item) => item.teamId === sanitizedTeamId(4)))
       .toMatchObject({ wins: 0, losses: 1, cupDifferential: 0, attempts: 0 });
     expect(result.rows.every((item) => !item.qualified)).toBe(true);
+  });
+
+  it("pins a revision-free live scorecard without counting partial metrics", () => {
+    const source = sanitizedBlockingMatch(47, 1, 2, "in_progress");
+    const liveMatch: PodStandingMatchInput = {
+      matchId: source.matchId,
+      liveSource: {
+        sessionId: "00000000-0000-4000-8000-000000009901",
+        currentVersion: 17
+      },
+      status: "in_progress",
+      scoreAvailability: "partial",
+      teams: [
+        {
+          teamId: sanitizedTeamId(1), result: "pending", score: 3,
+          makes: 1, attempts: 2, cupsScored: 3, cupsAgainst: 1
+        },
+        {
+          teamId: sanitizedTeamId(2), result: "pending", score: 1,
+          makes: 1, attempts: 4, cupsScored: 1, cupsAgainst: 3
+        }
+      ]
+    };
+    const result = calculatePodStandings(
+      sanitizedPodStandingsInput(2, 1, [liveMatch])
+    );
+
+    expect(result).toMatchObject({
+      status: "provisional",
+      resolvedRequiredMatchCount: 0,
+      blockingMatchIds: [liveMatch.matchId],
+      matchInputs: [{
+        revisionId: null,
+        statisticRunId: null,
+        statisticInputDigest: null,
+        liveSource: liveMatch.liveSource,
+        status: "in_progress",
+        scoreAvailability: "partial",
+        disposition: "blocking",
+        blockingReason: "in_progress"
+      }]
+    });
+    expect(result.rows.every((row) =>
+      row.wins === 0 && row.losses === 0 && row.cupDifferential === 0 &&
+      row.makes === 0 && row.attempts === 0
+    )).toBe(true);
+    const nextVersion = calculatePodStandings(sanitizedPodStandingsInput(2, 1, [{
+      ...liveMatch,
+      liveSource: { ...liveMatch.liveSource!, currentVersion: 18 }
+    }]));
+    expect(nextVersion.inputDigest).not.toBe(result.inputDigest);
+  });
+
+  it("rejects malformed or mixed live standings provenance", () => {
+    const source = sanitizedBlockingMatch(48, 1, 2, "in_progress");
+    expectValidationCode(
+      () => calculatePodStandings(sanitizedPodStandingsInput(2, 1, [{
+        ...source,
+        liveSource: {
+          sessionId: "00000000-0000-4000-8000-000000009902",
+          currentVersion: 1
+        }
+      }])),
+      "MULTIPLE_MATCH_SOURCES"
+    );
+    const revisionFree: PodStandingMatchInput = {
+      matchId: source.matchId,
+      liveSource: {
+        sessionId: "00000000-0000-4000-8000-000000009902",
+        currentVersion: 0
+      },
+      status: source.status,
+      scoreAvailability: source.scoreAvailability,
+      teams: source.teams
+    };
+    expectValidationCode(
+      () => calculatePodStandings(
+        sanitizedPodStandingsInput(2, 1, [revisionFree])
+      ),
+      "INVALID_LIVE_SESSION_VERSION"
+    );
   });
 
   it("changes immutable input identity when a correction becomes active", () => {

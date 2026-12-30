@@ -3,12 +3,15 @@ import {
   CANONICAL_SCORECARD_LAYOUT_VERSION,
   CANONICAL_WORKBOOK_SCHEMA_VERSION
 } from "../schema";
+import type { CanonicalWorkbookPhaseTransition } from "../generation/types";
 import {
   NormalizedWorkbookShotRow,
   WorkbookParticipantIdentity
 } from "./types";
 
 export interface SemanticSheetFingerprintInput {
+  readonly workbookSchemaVersion?: number;
+  readonly scorecardLayoutVersion?: number;
   readonly tournamentId: string;
   readonly matchId: string;
   readonly stage: string;
@@ -18,14 +21,19 @@ export interface SemanticSheetFingerprintInput {
   readonly participants: readonly WorkbookParticipantIdentity[];
   readonly status: string;
   readonly rows: readonly NormalizedWorkbookShotRow[];
+  readonly phaseTransitions?: readonly CanonicalWorkbookPhaseTransition[];
 }
 
 export function createSemanticSheetFingerprint(
   input: SemanticSheetFingerprintInput
 ): string {
+  const workbookSchemaVersion = input.workbookSchemaVersion ??
+    CANONICAL_WORKBOOK_SCHEMA_VERSION;
+  const scorecardLayoutVersion = input.scorecardLayoutVersion ??
+    CANONICAL_SCORECARD_LAYOUT_VERSION;
   return canonicalSha256({
-    workbookSchemaVersion: CANONICAL_WORKBOOK_SCHEMA_VERSION,
-    scorecardLayoutVersion: CANONICAL_SCORECARD_LAYOUT_VERSION,
+    workbookSchemaVersion,
+    scorecardLayoutVersion,
     tournamentId: input.tournamentId,
     matchId: input.matchId,
     stage: input.stage,
@@ -53,9 +61,15 @@ export function createSemanticSheetFingerprint(
           playerId: row.playerId,
           rosterMembershipId: row.rosterMembershipId,
           rosterSlot: row.rosterSlot,
-          markers: row.markers
+          markers: row.markers,
+          ...(row.provenance === undefined ? {} : {
+            provenance: row.provenance
+          })
         }))
-    }))
+    })),
+    ...(scorecardLayoutVersion < 2
+      ? {}
+      : { phaseTransitions: input.phaseTransitions ?? [] })
   });
 }
 

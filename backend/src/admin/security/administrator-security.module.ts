@@ -37,6 +37,7 @@ import { AdministratorSessionGuard } from "./administrator-session.guard";
   ],
   exports: [
     ADMIN_AUTH_CONFIG,
+    AdministratorPasswordHasher,
     AdministratorSecurityService,
     AdministratorSecurityAuditService,
     AdministratorSecurityTokens,

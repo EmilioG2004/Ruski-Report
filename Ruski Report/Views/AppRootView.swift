@@ -6,17 +6,23 @@
 import SwiftUI
 
 struct AppRootView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var navigation = AppNavigationController()
     @StateObject private var sheetRouter = AppSheetRouter()
     @StateObject private var homeController: HomeController
     @StateObject private var session: AccountSessionStore
+    @StateObject private var scorerSession: ScorerSessionStore
+    @StateObject private var scoringWorkspace: ScoringWorkspaceController
     @StateObject private var userBlocking: UserBlockingStore
+    @State private var scoringAvailable = false
 
     private let services: AppServices
 
     init(services: AppServices = .preview) {
         self.services = services
         _session = StateObject(wrappedValue: services.session)
+        _scorerSession = StateObject(wrappedValue: services.scorerSession)
+        _scoringWorkspace = StateObject(wrappedValue: services.scoringWorkspace)
         _userBlocking = StateObject(
             wrappedValue: UserBlockingStore(
                 blocking: services.userBlocking,
@@ -53,6 +59,17 @@ struct AppRootView: View {
                 }
             )
                 .toolbar {
+                    if scoringAvailable {
+                        ToolbarItem(placement: accountToolbarPlacement) {
+                            Button {
+                                navigation.path.append(AppRoute.scoring)
+                            } label: {
+                                Label("Scoring", systemImage: "list.clipboard")
+                                    .labelStyle(.iconOnly)
+                            }
+                            .accessibilityIdentifier("scoring.toolbar")
+                        }
+                    }
                     ToolbarItem(placement: accountToolbarPlacement) {
                         Button {
                             sheetRouter.showAccount()
@@ -86,6 +103,23 @@ struct AppRootView: View {
         .task {
             await session.restoreSession()
         }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else {
+                await scoringWorkspace.setForeground(false)
+                return
+            }
+            let available = await services.isScoringAvailable()
+            guard !Task.isCancelled else { return }
+            if let available { scoringAvailable = available }
+            if scoringAvailable {
+                await scorerSession.restoreSession()
+            }
+            guard !Task.isCancelled else { return }
+            await scoringWorkspace.setForeground(scoringAvailable)
+        }
+        .task(id: scorerSession.current) {
+            await scoringWorkspace.authenticationDidChange()
+        }
         .task(id: session.current) {
             await userBlocking.synchronizeWithCurrentSession()
         }
@@ -97,6 +131,8 @@ struct AppRootView: View {
     @ViewBuilder
     private func destination(for route: AppRoute) -> some View {
         switch route {
+        case .scoring:
+            ScoringWorkspaceView(session: scorerSession, workspace: scoringWorkspace)
         case .tournamentHistory:
             TournamentHistoryView(
                 tournaments: services.tournaments,

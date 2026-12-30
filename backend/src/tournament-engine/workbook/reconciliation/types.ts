@@ -10,6 +10,10 @@ import {
   TournamentTeamId
 } from "../../domain";
 import { CanonicalScorecardStatus } from "../schema";
+import type {
+  CanonicalWorkbookPhaseTransition,
+  CanonicalWorkbookRowProvenance
+} from "../generation/types";
 
 export type WorkbookIssueSeverity = "warning" | "error";
 
@@ -61,6 +65,7 @@ export interface CanonicalMatchSourceState {
 export interface CanonicalMatchReconciliationScope {
   readonly matchId: MatchId;
   readonly matchRowVersion: number;
+  readonly generatedMatchRowVersion?: number;
   readonly activeRevisionId?: string;
   readonly canonicalStatus: MatchStatus;
   readonly stage: TournamentStage;
@@ -126,6 +131,7 @@ export interface ParsedWorkbookShotRow {
     di: boolean;
     vom: boolean;
   }>;
+  readonly provenance?: CanonicalWorkbookRowProvenance;
 }
 
 export type WorkbookFormulaSummaryMetric =
@@ -156,6 +162,7 @@ export interface NormalizedWorkbookShotRow {
   readonly rosterMembershipId: RosterMembershipId;
   readonly rosterSlot: number;
   readonly markers: ParsedWorkbookShotRow["markers"];
+  readonly provenance?: CanonicalWorkbookRowProvenance;
 }
 
 export interface ParsedCanonicalScorecardSheet {
@@ -163,6 +170,9 @@ export interface ParsedCanonicalScorecardSheet {
   readonly worksheetName: string;
   readonly sheetId: string;
   readonly sheetKind: "blank" | "game";
+  readonly workbookSchemaVersion?: number;
+  readonly scorecardLayoutVersion?: number;
+  readonly scorecardEndRow?: number;
   readonly status: CanonicalScorecardStatus;
   readonly playersPerTeam: number;
   readonly matchId?: MatchId;
@@ -172,6 +182,7 @@ export interface ParsedCanonicalScorecardSheet {
   readonly teamIds?: readonly [TournamentTeamId, TournamentTeamId];
   readonly participants: readonly WorkbookParticipantIdentity[];
   readonly rows: readonly ParsedWorkbookShotRow[];
+  readonly phaseTransitions?: readonly CanonicalWorkbookPhaseTransition[];
   readonly formulaSummaryObservations:
     readonly WorkbookFormulaSummaryObservation[];
   readonly issues: readonly WorkbookIssue[];
@@ -223,6 +234,9 @@ export interface WorkbookMatchRevisionCandidate {
   readonly participantDigest: string;
   readonly participants: readonly WorkbookRevisionParticipant[];
   readonly rawRows: readonly NormalizedWorkbookShotRow[];
+  readonly workbookSchemaVersion?: number;
+  readonly scorecardLayoutVersion?: number;
+  readonly phaseTransitions?: readonly CanonicalWorkbookPhaseTransition[];
   readonly formulaSummaryObservations?:
     readonly WorkbookFormulaSummaryObservation[];
 }
@@ -256,6 +270,7 @@ export interface CreateWorkbookReconciliationPreviewInput {
   readonly parsed: ParsedCanonicalWorkbook;
   readonly scope: CanonicalWorkbookScope;
   readonly assignments?: readonly ExplicitBlankAssignment[];
+  readonly trustedBaselineScorecards?: readonly ParsedCanonicalScorecardSheet[];
 }
 
 export interface WorkbookCorrectionReason {

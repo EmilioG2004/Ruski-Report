@@ -2,6 +2,7 @@ import { Module } from "@nestjs/common";
 import { MulterModule } from "@nestjs/platform-express";
 
 import { loadHttpServerConfig } from "../config/http-server.config";
+import { loadLiveScoringConfig } from "../config/live-scoring.config";
 import {
   GamePluginRegistry,
   ruskiGamePlugin
@@ -13,6 +14,7 @@ import { RealtimeModule } from "../realtime";
 import { AdminAuthModule } from "./admin-auth.module";
 import { AdminScorebookController } from "./admin-scorebook.controller";
 import { AdminScorebookService } from "./admin-scorebook.service";
+import { ScorekeeperManagementModule } from "./scorekeepers";
 import { AdministratorSecurityModule } from "./security";
 import { AdminTournamentSetupModule } from "./tournament-setup";
 import { AdminTournamentProgressionModule } from "./tournament-progression";
@@ -27,6 +29,7 @@ import { AdminWebModule } from "./web";
     AdminTournamentProgressionModule,
     AdminTournamentWorkbookModule,
     AdminWebModule,
+    ...(loadLiveScoringConfig().enabled ? [ScorekeeperManagementModule] : []),
     MulterModule.registerAsync({
       useFactory: () => ({
         limits: {

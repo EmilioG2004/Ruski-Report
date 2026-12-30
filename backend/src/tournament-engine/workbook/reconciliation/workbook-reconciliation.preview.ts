@@ -36,6 +36,9 @@ export function createWorkbookReconciliationPreview(
   const manifestByMatchId = new Map(
     input.scope.manifest.flatMap((entry) => entry.matchId === undefined ? [] : [[entry.matchId, entry]])
   );
+  const trustedBaselineBySheetId = new Map(
+    (input.trustedBaselineScorecards ?? []).map((sheet) => [sheet.sheetId, sheet])
+  );
   const observedManifestSheetIds = new Set<string>();
   const boundMatchIds = new Set<string>();
   const preliminary: WorkbookSheetObservation[] = [];
@@ -65,7 +68,11 @@ export function createWorkbookReconciliationPreview(
     }
     observedManifestSheetIds.add(bound.value.manifest.sheetId);
     boundMatchIds.add(bound.value.match.matchId);
-    preliminary.push(reconcileBoundSheet(bound.value, input.scope.tournamentId));
+    preliminary.push(reconcileBoundSheet(
+      bound.value,
+      input.scope.tournamentId,
+      trustedBaselineBySheetId.get(bound.value.manifest.sheetId)
+    ));
   }
 
   preliminary.push(...observeUnassignedBlanks(unresolvedBlanks, input.scope.manifest));
@@ -303,12 +310,16 @@ function validateEmbeddedBinding(
 
 function reconcileBoundSheet(
   bound: BoundSheet,
-  tournamentId: WorkbookMatchRevisionCandidate["tournamentId"]
+  tournamentId: WorkbookMatchRevisionCandidate["tournamentId"],
+  trustedBaseline: ParsedCanonicalScorecardSheet | undefined
 ): WorkbookSheetObservation {
   const { sheet, match, manifest, binding } = bound;
   const issues = [...sheet.issues];
+  validateTrustedCanonicalMetadata(sheet, trustedBaseline, issues);
   const normalizedRows = bindStableRowIdentity(sheet, match, issues);
   const fingerprint = createSemanticSheetFingerprint({
+    workbookSchemaVersion: sheet.workbookSchemaVersion ?? 1,
+    scorecardLayoutVersion: sheet.scorecardLayoutVersion ?? 1,
     tournamentId,
     matchId: match.matchId,
     stage: match.stage,
@@ -317,9 +328,9 @@ function reconcileBoundSheet(
     teamIds: match.teamIds,
     participants: match.participants,
     status: sheet.status,
-    rows: normalizedRows
+    rows: normalizedRows,
+    phaseTransitions: sheet.phaseTransitions ?? []
   });
-  const priorFingerprint = match.sourceState?.fingerprint ?? manifest.baselineFingerprint;
   const observationBase = {
     worksheetIndex: sheet.worksheetIndex,
     worksheetName: sheet.worksheetName,
@@ -331,8 +342,19 @@ function reconcileBoundSheet(
   if (issues.some((issue) => issue.severity === "error")) {
     return observation(sheet, "invalid", issues, observationBase);
   }
-  if (fingerprint === priorFingerprint) {
+  if (fingerprint === manifest.baselineFingerprint ||
+      fingerprint === match.sourceState?.fingerprint) {
     return observation(sheet, "unchanged", issues, observationBase);
+  }
+  if (match.generatedMatchRowVersion !== undefined &&
+      match.generatedMatchRowVersion !== match.matchRowVersion) {
+    return observation(sheet, "invalid", [
+      ...issues,
+      problem(
+        "EDITED_STALE_SCORECARD",
+        "This edited scorecard was generated before the current match revision. Download a fresh snapshot before applying changes."
+      )
+    ], observationBase);
   }
   if (isStatusRegression(sheet.status, match)) {
     return observation(sheet, "invalid", [
@@ -393,9 +415,47 @@ function reconcileBoundSheet(
       displayNameAtImport: participant.displayName
     })),
     rawRows: normalizedRows,
+    workbookSchemaVersion: sheet.workbookSchemaVersion ?? 1,
+    scorecardLayoutVersion: sheet.scorecardLayoutVersion ?? 1,
+    phaseTransitions: sheet.phaseTransitions ?? [],
     formulaSummaryObservations: sheet.formulaSummaryObservations ?? []
   };
   return observation(sheet, "proposed", issues, { ...observationBase, candidate });
+}
+
+function validateTrustedCanonicalMetadata(
+  sheet: ParsedCanonicalScorecardSheet,
+  baseline: ParsedCanonicalScorecardSheet | undefined,
+  issues: WorkbookIssue[]
+): void {
+  if (baseline === undefined || (baseline.scorecardLayoutVersion ?? 1) < 2) {
+    return;
+  }
+  const baselineEnd = baseline.scorecardEndRow ?? 89;
+  const uploadedEnd = sheet.scorecardEndRow ?? 89;
+  const baselineProvenance = new Map(baseline.rows.map((row) => [
+    `${row.sideNumber}:${row.worksheetRow}`,
+    row.provenance ?? null
+  ]));
+  const uploadedProvenance = new Map(sheet.rows.map((row) => [
+    `${row.sideNumber}:${row.worksheetRow}`,
+    row.provenance ?? null
+  ]));
+  const provenanceMatches = uploadedEnd >= baselineEnd &&
+    [...baselineProvenance].every(([key, value]) =>
+      canonicalSha256(uploadedProvenance.get(key) ?? null) ===
+        canonicalSha256(value)
+    ) &&
+    sheet.rows.filter((row) => row.worksheetRow > baselineEnd)
+      .every((row) => row.provenance === undefined);
+  const phasesMatch = canonicalSha256(sheet.phaseTransitions ?? []) ===
+    canonicalSha256(baseline.phaseTransitions ?? []);
+  if (!provenanceMatches || !phasesMatch) {
+    issues.push(problem(
+      "SCORECARD_CANONICAL_METADATA_TAMPERED",
+      "Hidden occurrence, phase, or overtime metadata differs from the trusted generated snapshot."
+    ));
+  }
 }
 
 function availability(
@@ -463,7 +523,8 @@ function normalizedRow(
     playerId: participant.playerId,
     rosterMembershipId: participant.rosterMembershipId,
     rosterSlot,
-    markers: row.markers
+    markers: row.markers,
+    ...(row.provenance === undefined ? {} : { provenance: row.provenance })
   };
 }
 

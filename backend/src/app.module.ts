@@ -2,8 +2,10 @@ import { Module } from "@nestjs/common";
 import { APP_FILTER } from "@nestjs/core";
 
 import { AdminModule } from "./admin";
+import { loadLiveScoringConfig } from "./config/live-scoring.config";
 import { HealthController } from "./controllers/health.controller";
 import { AppExceptionFilter } from "./errors";
+import { LiveScoringModule } from "./live-scoring/live-scoring.module";
 import { LoggingModule } from "./logging";
 import { CommentReportingModule } from "./moderation";
 import { PublicApiModule } from "./public-api";
@@ -15,6 +17,7 @@ import { UserBlockingModule } from "./user-blocking";
   imports: [
     AdminModule,
     CommentReportingModule,
+    LiveScoringModule.register(loadLiveScoringConfig()),
     LoggingModule,
     PersistenceModule,
     PublicApiModule,

@@ -177,6 +177,30 @@ struct APIClientTests {
         )
     }
 
+    @Test func publicAndScorekeeperCredentialsStayOnTheirOwnRoutes() async throws {
+        let community = BearerTokenRequestAuthorizer(
+            credentials: InMemorySessionCredentialStore(token: "community-fixture")
+        )
+        let scorer = BearerTokenRequestAuthorizer(
+            credentials: InMemorySessionCredentialStore(token: "scorekeeper-fixture"),
+            scope: .scorekeeper
+        )
+        var scoringRequest = URLRequest(url: URL(string: "https://example.test/api/scoring/v1/auth/session")!)
+        var publicRequest = URLRequest(url: URL(string: "https://example.test/api/auth/session")!)
+        await #expect(throws: AppError.self) {
+            try await community.authorize(&scoringRequest)
+        }
+        await #expect(throws: AppError.self) {
+            try await scorer.authorize(&publicRequest)
+        }
+        #expect(scoringRequest.value(forHTTPHeaderField: "Authorization") == nil)
+        #expect(publicRequest.value(forHTTPHeaderField: "Authorization") == nil)
+        try await scorer.authorize(&scoringRequest)
+        try await community.authorize(&publicRequest)
+        #expect(scoringRequest.value(forHTTPHeaderField: "Authorization") == "Bearer scorekeeper-fixture")
+        #expect(publicRequest.value(forHTTPHeaderField: "Authorization") == "Bearer community-fixture")
+    }
+
     @Test func deleteBuildsADeleteRequestWithoutDecodingABody() async throws {
         let client = makeClient { request in
             MockURLProtocol.lastRequest = request

@@ -318,9 +318,17 @@ export class AdminTournamentWorkbookService {
     let parsed;
     let preview;
     try {
+      const trustedBaseline = await this.parser.parse({
+        buffer: artifact.artifact,
+        scope
+      });
       parsed = await this.parser.parse({ buffer: file.buffer, scope });
       preview = enforcePodCorrectionPolicy(
-        createWorkbookReconciliationPreview({ parsed, scope }),
+        createWorkbookReconciliationPreview({
+          parsed,
+          scope,
+          trustedBaselineScorecards: trustedBaseline.scorecards
+        }),
         source
       );
     } catch (error) {
@@ -761,14 +769,18 @@ function reconciliationScope(
       generationSourceDigest: artifact.sourceDigest
     },
     manifest: trustedManifest(artifact, source),
-    matches: reconciliationMatches(source)
+    matches: reconciliationMatches(source, artifact)
   };
 }
 
 function reconciliationMatches(
-  source: WorkbookGenerationSourceRecord
+  source: WorkbookGenerationSourceRecord,
+  artifact?: GeneratedWorkbookArtifactRecord
 ): CanonicalMatchReconciliationScope[] {
   return source.matches.map((match) => {
+    const generatedSheet = artifact?.sheets.find((sheet) =>
+      sheet.matchId === match.matchId
+    );
     const participants = candidateTeams(source, match.participantTeamIds, match)
       .flatMap((team) => team.players.map((player) => ({
         sideNumber: team.sideNumber,
@@ -784,6 +796,10 @@ function reconciliationMatches(
     return {
       matchId: parseStableUuid(match.matchId, "match"),
       matchRowVersion: match.rowVersion,
+      ...(generatedSheet?.generatedMatchRowVersion === null ||
+          generatedSheet?.generatedMatchRowVersion === undefined
+        ? {}
+        : { generatedMatchRowVersion: generatedSheet.generatedMatchRowVersion }),
       canonicalStatus: match.status,
       stage: match.stage,
       ...(match.podId === null
@@ -1057,8 +1073,12 @@ function persistenceCandidate(
     throw new Error("Workbook candidate match is absent from current source.");
   }
   const teams = candidateTeams(source, match.participantTeamIds, match);
+  const dynamicScorecard = candidate.workbookSchemaVersion === 2 &&
+    candidate.scorecardLayoutVersion === 2;
   const envelope = jsonRecord({
-    contract: "workbook-match-revision-candidate-v2",
+    contract: dynamicScorecard
+      ? "workbook-match-revision-candidate-v3"
+      : "workbook-match-revision-candidate-v2",
     semanticCandidateId: candidate.id,
     tournamentId: candidate.tournamentId,
     matchId: candidate.matchId,
@@ -1071,7 +1091,12 @@ function persistenceCandidate(
     participantDigest: candidate.participantDigest,
     participants: candidate.participants,
     rows: candidate.rawRows,
-    formulaSummaryObservations: candidate.formulaSummaryObservations ?? []
+    formulaSummaryObservations: candidate.formulaSummaryObservations ?? [],
+    ...(dynamicScorecard ? {
+      workbookSchemaVersion: 2,
+      scorecardLayoutVersion: 2,
+      phaseTransitions: candidate.phaseTransitions ?? []
+    } : {})
   });
   return {
     candidateId: candidate.id,
@@ -1087,7 +1112,7 @@ function persistenceCandidate(
     requiresConfirmation: candidate.requiresConfirmation,
     expectedMatchRowVersion: candidate.expectedMatchRowVersion,
     expectedSourceStateVersion: candidate.expectedSourceStateRowVersion ?? 0,
-    envelopeSchemaVersion: 2,
+    envelopeSchemaVersion: dynamicScorecard ? 3 : 2,
     envelope,
     envelopeDigest: digestWorkbookValue(envelope),
     participantDigest: candidate.participantDigest,
@@ -1263,6 +1288,15 @@ function candidateFromRecord(
       displayNameAtImport: player.displayName
     }))),
     rawRows: rows as never,
+    ...(candidate.envelope.workbookSchemaVersion === undefined
+      ? {}
+      : { workbookSchemaVersion: Number(candidate.envelope.workbookSchemaVersion) }),
+    ...(candidate.envelope.scorecardLayoutVersion === undefined
+      ? {}
+      : { scorecardLayoutVersion: Number(candidate.envelope.scorecardLayoutVersion) }),
+    ...(Array.isArray(candidate.envelope.phaseTransitions)
+      ? { phaseTransitions: candidate.envelope.phaseTransitions as never }
+      : {}),
     formulaSummaryObservations
   };
 }
@@ -1274,7 +1308,8 @@ function storedFormulaSummaryObservations(
   if (contract === "workbook-match-revision-candidate-v1") {
     return [];
   }
-  if (contract !== "workbook-match-revision-candidate-v2" ||
+  if ((contract !== "workbook-match-revision-candidate-v2" &&
+       contract !== "workbook-match-revision-candidate-v3") ||
       !Array.isArray(envelope.formulaSummaryObservations)) {
     throw new Error("Stored workbook candidate envelope is unsupported.");
   }
