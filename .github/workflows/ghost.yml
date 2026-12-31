@@ -58,13 +58,15 @@ jobs:
         run: |
           export PATH="$(pg_config --bindir):$PATH"
           work=$(mktemp -d)
-          initdb -D "$work/pg" -U postgres -E UTF8 --no-locale --auth-local=trust --auth-host=reject
-          pg_ctl -D "$work/pg" -o "-k $work -h ''" -l "$work/database.log" -w start
+          openssl rand -hex 24 > "$work/password"
+          initdb -D "$work/pg" -U postgres -E UTF8 --no-locale --auth-local=trust --auth-host=scram-sha-256 --pwfile="$work/password"
+          export PGPASSWORD="$(cat "$work/password")"
+          pg_ctl -D "$work/pg" -o "-k $work -p 55538 -h 127.0.0.1" -l "$work/database.log" -w start
           trap 'pg_ctl -D "$work/pg" -m fast -w stop' EXIT
-          createdb -h "$work" -U postgres ghost_clean
-          createdb -h "$work" -U postgres ghost_populated
-          export TEST_DATABASE_URL="postgresql://postgres@localhost/ghost_clean?host=$work"
-          export POPULATED_MIGRATION_DATABASE_URL="postgresql://postgres@localhost/ghost_populated?host=$work"
+          createdb -h "$work" -p 55538 -U postgres ghost_test_clean
+          createdb -h "$work" -p 55538 -U postgres ghost_test_populated
+          export TEST_DATABASE_URL="postgresql://postgres@127.0.0.1:55538/ghost_test_clean"
+          export POPULATED_MIGRATION_DATABASE_URL="postgresql://postgres@127.0.0.1:55538/ghost_test_populated"
           npm run test:postgres
       - name: Check pregame and live evaluation against the compiled backend
         run: node --test scripts/ghost/integration/*.test.cjs
