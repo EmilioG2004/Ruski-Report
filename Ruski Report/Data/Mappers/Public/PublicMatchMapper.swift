@@ -168,6 +168,18 @@ nonisolated enum PublicMatchMapper {
                     $0,
                     participants: summary.participants
                 )
+            },
+            matchupHistory: dto.matchupHistory.map { history in
+                summary.participants.compactMap { side -> PublicMatchupHistory? in
+                    let samples = history.filter { $0.teamId == side.team.id }
+                    guard samples.count == 1, let sample = samples.first,
+                          sample.games >= 0, sample.makes >= 0, sample.makes <= sample.attempts,
+                          sample.games > 0 || sample.attempts == 0 else { return nil }
+                    return PublicMatchupHistory(
+                        teamId: side.team.id, games: sample.games,
+                        makes: sample.makes, attempts: sample.attempts
+                    )
+                }
             }
         )
     }

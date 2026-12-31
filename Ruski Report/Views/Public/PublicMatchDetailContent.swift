@@ -135,14 +135,17 @@ private struct PublicMatchHeroParticipantRow: View {
     let participant: PublicMatchParticipant
     let scoreAvailability: PublicScoreAvailability
     let isWinner: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         HStack(alignment: .top, spacing: AppLayout.standardSpacing) {
-            TeamMonogramView(
-                name: participant.team.name,
-                size: AppLayout.heroTeamMonogramSize,
-                onBrand: true
-            )
+            if !typeSize.isAccessibilitySize {
+                TeamMonogramView(
+                    name: participant.team.name,
+                    size: AppLayout.heroTeamMonogramSize,
+                    onBrand: true
+                )
+            }
 
             VStack(alignment: .leading, spacing: AppLayout.microSpacing) {
                 Text(participant.team.name)
@@ -175,6 +178,7 @@ private struct PublicMatchHeroParticipantRow: View {
 
             Text(scoreText)
                 .font(.title.weight(.black).monospacedDigit())
+                .fixedSize()
                 .frame(minWidth: AppLayout.matchHeaderScoreWidth, alignment: .trailing)
         }
         .padding(.vertical, AppLayout.microSpacing)
@@ -195,48 +199,48 @@ struct PublicMatchOverviewPanel: View {
     let detail: PublicMatchDetail
 
     var body: some View {
-        VStack(alignment: .leading, spacing: AppLayout.sectionSpacing) {
+        VStack(alignment: .leading, spacing: AppLayout.largeSpacing) {
+            // Status and revision stay in the pinned score header.
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    availability
+                    Spacer()
+                    playCount
+                }
+                VStack(alignment: .leading, spacing: AppLayout.microSpacing) {
+                    availability
+                    playCount
+                }
+            }
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(.secondary)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("match.public.overview")
+
             if detail.summary.scoreAvailability == .unrecorded {
                 MatchScoreAvailabilityNotice()
             }
 
-            VStack(alignment: .leading, spacing: AppLayout.standardSpacing) {
-                AppSectionHeader(
-                    "Game snapshot",
-                    subtitle: "Status and score availability remain independent."
-                )
-
-                LazyVGrid(columns: metricColumns, spacing: AppLayout.compactSpacing) {
-                    AppMetricTile(
-                        title: "Status",
-                        value: detail.summary.status.displayName,
-                        systemImage: detail.summary.status.systemImage
-                    )
-                    AppMetricTile(
-                        title: "Score",
-                        value: detail.summary.scoreAvailability.displayName,
-                        systemImage: "number"
-                    )
-                    .accessibilityIdentifier(
-                        "match.public.availability.\(detail.summary.scoreAvailability.rawValue)"
-                    )
-                    AppMetricTile(
-                        title: "Plays",
-                        value: "\(detail.events.count)",
-                        systemImage: "list.number"
-                    )
-                    AppMetricTile(
-                        title: "Revision",
-                        value: detail.summary.revision.map(String.init) ?? "None",
-                        systemImage: "clock.arrow.circlepath"
-                    )
-                }
-            }
-            .accessibilityIdentifier("match.public.overview")
-
+            PublicMatchInsightsView(detail: detail)
             participantHistory
             PublicMatchBoxScoreView(boxScore: detail.boxScore)
             PublicMatchStatisticsView(statistics: detail.statistics)
+        }
+    }
+
+    private var availability: some View {
+        Text(detail.summary.scoreAvailability.displayName)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier(
+                "match.public.availability.\(detail.summary.scoreAvailability.rawValue)"
+            )
+    }
+
+    @ViewBuilder private var playCount: some View {
+        if !detail.events.isEmpty {
+            Text(detail.events.count == 1 ? "1 play" : "\(detail.events.count) plays")
+                .monospacedDigit()
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -258,13 +262,6 @@ struct PublicMatchOverviewPanel: View {
                 }
             }
         }
-    }
-
-    private var metricColumns: [GridItem] {
-        [
-            GridItem(.flexible(), spacing: AppLayout.compactSpacing),
-            GridItem(.flexible(), spacing: AppLayout.compactSpacing)
-        ]
     }
 }
 
@@ -341,13 +338,22 @@ private struct PublicMatchStatisticsView: View {
         if !statistics.isEmpty {
             MatchSectionView(title: "Statistics", systemImage: "chart.bar") {
                 VStack(alignment: .leading, spacing: AppLayout.standardSpacing) {
-                    ForEach(Array(statistics.enumerated()), id: \.offset) { _, statistic in
+                    ForEach(Array(statistics.enumerated()), id: \.offset) { index, statistic in
+                        if index > 0 { Divider() }
+                        if let subject = statistic.subject {
+                            switch subject {
+                            case .team(let team): Text(team.name).font(.headline)
+                            case .player(_, let name): Text(name).font(.headline)
+                            }
+                        }
                         ForEach(statistic.values.sorted { $0.key < $1.key }, id: \.key) { value in
                             HStack {
                                 Text(PublicDisplayValueFormatter.readableLabel(value.key))
                                     .foregroundStyle(.secondary)
                                 Spacer()
-                                Text(PublicDisplayValueFormatter.number(value.value))
+                                Text(value.key == "shooting_percentage" || value.key == "shootingPercentage"
+                                    ? PublicDisplayValueFormatter.percentage(value.value)
+                                    : PublicDisplayValueFormatter.number(value.value))
                                     .font(.subheadline.monospacedDigit())
                             }
                         }

@@ -8,6 +8,25 @@ import Testing
 @testable import Ruski_Report
 
 struct PublicDTOTests {
+    @Test func decodesMatchupSamplesAndAcceptsOlderDetails() throws {
+        let data = Data(#"""
+        {
+          "id":"m","stage":"pod_play","sequence":3,"instance":1,
+          "status":"scheduled","scoreAvailability":"not_started",
+          "correction":{"isCorrection":false},"timestamps":{"updatedAt":"2026-01-01T00:00:00Z"},
+          "participants":[],"events":[],"statistics":[],
+          "matchupHistory":[{"teamId":"a","games":1,"makes":0,"attempts":3}]
+        }
+        """#.utf8)
+        let decoder = JSONDecoder()
+        let detail = try decoder.decode(PublicMatchDTO.self, from: data)
+        #expect(detail.matchupHistory == [.init(teamId: "a", games: 1, makes: 0, attempts: 3)])
+        var old = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        old.removeValue(forKey: "matchupHistory")
+        let prior = try decoder.decode(PublicMatchDTO.self, from: JSONSerialization.data(withJSONObject: old))
+        #expect(prior.matchupHistory == nil)
+    }
+
     @Test func decodesEmptyCanonicalDiscoveryEnvelope() throws {
         let data = Data(#"{"contractVersion":2,"tournaments":[]}"#.utf8)
         let envelope = try JSONDecoder().decode(

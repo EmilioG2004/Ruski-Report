@@ -156,6 +156,13 @@ nonisolated struct PublicScorecard: Equatable {
     let rows: [PublicScorecardRow]
 }
 
+nonisolated struct PublicMatchupHistory: Equatable {
+    let teamId: String
+    let games: Int
+    let makes: Int
+    let attempts: Int
+}
+
 nonisolated struct PublicMatchDetail: Identifiable, Equatable {
     let id: String
     let summary: PublicMatchSummary
@@ -163,4 +170,5 @@ nonisolated struct PublicMatchDetail: Identifiable, Equatable {
     let statistics: [PublicStatistic]
     let boxScore: PublicBoxScore?
     let scorecard: PublicScorecard?
+    var matchupHistory: [PublicMatchupHistory]? = nil
 }

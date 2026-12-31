@@ -166,6 +166,21 @@ struct PublicRepositoryTests {
         #expect(detail.scorecard?.rows.first?.values["make"] == .bool(true))
     }
 
+    @Test func matchupHistoryRejectsDuplicateInvalidAndUnrelatedSamplesWithoutLosingTheScore() throws {
+        var match = publicMatchDTO()
+        let sample = PublicMatchupHistoryDTO(teamId: "team-beta", games: 1, makes: 0, attempts: 3)
+        match.matchupHistory = [sample, sample,
+            .init(teamId: "team-alpha", games: 0, makes: 1, attempts: 1),
+            .init(teamId: "other-team", games: 3, makes: 5, attempts: 9)]
+        let detail = try PublicMatchMapper.detail(
+            from: .init(contractVersion: 2, projection: publicProjectionDTO(), match: match),
+            expectedTournamentId: publicTournamentId, expectedMatchId: match.id,
+            expectedVersion: publicProjectionVersion
+        )
+        #expect(detail.matchupHistory == [])
+        #expect(detail.summary.participants.first?.score == match.participants.first?.score)
+    }
+
     @Test func correctedMatchRetainsBothReplacementDirections() throws {
         let source = publicMatchSummaryDTO()
         let corrected = PublicMatchSummaryDTO(
@@ -336,18 +351,26 @@ struct PublicRepositoryTests {
         )
 
         let matchPath = "v2/matches/match%20%2F%201?projectionVersion=7"
-        let match = publicMatchDTOWithId("match / 1")
+        var match = publicMatchDTOWithId("match / 1")
+        match.matchupHistory = [
+            .init(teamId: "team-beta", games: 0, makes: 0, attempts: 0),
+            .init(teamId: "team-alpha", games: 2, makes: 0, attempts: 9)
+        ]
         apiClient.responses[matchPath] = PublicMatchDetailEnvelopeDTO(
             contractVersion: 2,
             projection: publicProjectionDTO(),
             match: match
         )
         let matchRepository = RemoteMatchRepository(apiClient: apiClient)
-        _ = try await matchRepository.match(
+        let loaded = try await matchRepository.match(
             id: "match / 1",
             tournamentId: publicTournamentId,
             projectionVersion: 7
         )
+        #expect(loaded.matchupHistory == [
+            .init(teamId: "team-alpha", games: 2, makes: 0, attempts: 9),
+            .init(teamId: "team-beta", games: 0, makes: 0, attempts: 0)
+        ])
 
         #expect(apiClient.requestedPaths == [
             "v2/tournaments",

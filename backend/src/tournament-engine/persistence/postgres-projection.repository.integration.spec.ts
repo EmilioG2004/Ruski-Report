@@ -193,6 +193,12 @@ postgresDescribe("canonical public projection PostgreSQL persistence", () => {
     expect(live?.match.matchupHistory).toEqual(live?.match.participants.map(p => ({
       teamId: p.team.id, games: 0, attempts: 0, makes: 0
     })));
+    // Match Detail can explain game flow only when both public snapshots
+    // preserve the observed order, cup effect and match-level sample sizes.
+    expect(live?.match.events[2]).toMatchObject({
+      teamId: firstTeam.publicKey,
+      details: { phase: "normal", turnNumber: 1, shotInTeamTurn: 1, outcome: "make", cupDelta: 1 }
+    });
     expect((await reader.findTournament(fixture.input.tournament.publicKey))?.tournament.matches)
       .toEqual(expect.arrayContaining([
         expect.objectContaining({ id: first.id, status: "in_progress" }),
@@ -215,6 +221,12 @@ postgresDescribe("canonical public projection PostgreSQL persistence", () => {
     });
     expect(finalMatch?.match.scorecard?.rows).toHaveLength(1);
     expect(finalMatch?.match.matchupHistory).toEqual(live?.match.matchupHistory);
+    expect(finalMatch?.match.events.find(e => e.type === "shot_attempt")?.details)
+      .toMatchObject({ phase: "normal", turnNumber: 1, shotInTeamTurn: 1, outcome: "make", cupDelta: 1 });
+    for (const snapshot of [live, finalMatch]) {
+      expect(snapshot?.match.statistics.find(s => s.subject?.id === firstTeam.publicKey))
+        .toMatchObject({ scope: "match", scopeId: first.id, stage: "pod_play", values: { makes: 1, attempts: 1 } });
+    }
     expect((await reader.findTournament(fixture.input.tournament.publicKey))?.tournament.matches
       .some(match => "matchupHistory" in match)).toBe(false);
     const otherMatch = await reader.findMatch(second.id);

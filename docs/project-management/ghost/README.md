@@ -119,8 +119,8 @@ A second approach predicts individual shot outcomes using pooled player rates, t
 
 ## Expansion priorities
 
-1. **Matchup and game flow.** Display shooting with sample sizes, lead changes, longest run, and largest deficit overcome. These remain useful even if no predictor beats the baseline. Use only reliable event ordering for run and comeback claims.
-2. **Bracket paths.** Adapt the external prototype’s `scripts/playoffOdds.ts` to the actual published bracket. Show possible opponents and guaranteed advancement through byes immediately. Once head-to-head probabilities pass validation, propagate them through each unresolved round and fix completed results at their official outcomes. Check that title probabilities sum to 100%.
+1. **[Matchup and game flow](match-insights.md).** Display shooting with sample sizes, lead changes, longest run, and largest deficit overcome. These remain useful even if no predictor beats the baseline. Use only reliable event ordering for run and comeback claims.
+2. **[Bracket paths](bracket-paths.md).** Follow the published draw to show possible opponents and advancement through byes. Only consider title probabilities after head-to-head estimates pass validation.
 3. **Turning points.** With a validated live curve, identify the largest swing, comeback likelihood and the importance of a Redemption shot. Replay corrected events before ranking them. Avoid causal claims about individual players.
 4. **GHOST report card.** Publish historical forecast performance with sample size, coverage and the baseline. Retain issued forecasts separately from recomputed history so the record stays auditable.
 

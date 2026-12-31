@@ -217,10 +217,14 @@ struct MatchDetailControllerTests {
         let request7 = matchRequest(version: 7)
         let request8 = matchRequest(version: 8)
         let request9 = matchRequest(version: 9)
+        var original = controllerMatchDetail(version: 7)
+        original.matchupHistory = [.init(teamId: "team-alpha", games: 1, makes: 5, attempts: 8)]
+        var revised = controllerMatchDetail(version: 8)
+        revised.matchupHistory = [.init(teamId: "team-alpha", games: 1, makes: 4, attempts: 8)]
         let matches = CanonicalControllerMatchRepository(
             results: [
-                request7: .success(controllerMatchDetail(version: 7)),
-                request8: .success(controllerMatchDetail(version: 8)),
+                request7: .success(original),
+                request8: .success(revised),
                 request9: .success(controllerMatchDetail(version: 9))
             ]
         )
@@ -265,6 +269,7 @@ struct MatchDetailControllerTests {
         ))
         try? await Task.sleep(nanoseconds: 20_000_000)
         #expect(matches.requests == [request7])
+        #expect(controller.state == .canonicalLoaded(original))
 
         realtime.send(canonicalRealtimeUpdate(
             type: .matchUpdated,
@@ -272,6 +277,7 @@ struct MatchDetailControllerTests {
             projectionVersion: 8
         ))
         await waitUntil { matches.requests.contains(request8) }
+        #expect(controller.state == .canonicalLoaded(revised))
         #expect(tournaments.discoveryRequestCount == 0)
 
         realtime.send(canonicalRealtimeUpdate(

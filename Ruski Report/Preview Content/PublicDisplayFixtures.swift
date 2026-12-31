@@ -87,6 +87,7 @@ nonisolated enum PublicDisplayFixtures {
             instance: 3,
             status: .inProgress,
             availability: .partial,
+            redPlayers: currentRedPlayers,
             redScore: 3,
             blueScore: 2,
             startedAt: "2027-06-01T18:00:00.000Z"
@@ -166,19 +167,7 @@ nonisolated enum PublicDisplayFixtures {
 
     static let matchDetailsById: [String: PublicMatchDetail] = Dictionary(
         uniqueKeysWithValues: (matches + longMatches + secondaryMatches).map { summary in
-            let detailed = summary.id == "public-final-complete" ||
-                summary.id == "public-playoff-rematch"
-            return (
-                summary.id,
-                PublicMatchDetail(
-                    id: summary.id,
-                    summary: summary,
-                    events: detailed ? sampleEvents : [],
-                    statistics: detailed ? sampleMatchStatistics : [],
-                    boxScore: detailed ? sampleBoxScore : nil,
-                    scorecard: detailed ? sampleScorecard : nil
-                )
-            )
+            (summary.id, displayMatch(summary))
         }
     )
 
@@ -221,10 +210,16 @@ nonisolated enum PublicDisplayFixtures {
         name: "The North Durham Longtable Invitational Championship and Community Cup",
         lifecycle: .playoffs,
         projection: primaryProjection,
-        format: format,
-        rosters: longRosters,
+        format: PublicTournamentFormat(
+            formatVersion: 1, teamCount: 4, podCount: 2, podSizes: [2, 2],
+            playersPerTeam: 2, gamesPerPair: 1, qualifiersPerPod: 2, bracketSize: 4,
+            allowByes: false, standingsRules: format.standingsRules, copiedFromPresetId: nil
+        ),
+        rosters: longRosters + rosters.suffix(2),
         pods: longPods,
-        seeds: seeds,
+        seeds: [longRedTeam, greenTeam, goldTeam, longBlueTeam].enumerated().map { offset, team in
+            PublicSeed(team: team, calculatedSeed: offset + 1, effectiveSeed: offset + 1, overridden: false)
+        },
         statistics: tournamentStatistics,
         matches: longMatches,
         bracket: longBracket
@@ -435,95 +430,6 @@ nonisolated enum PublicDisplayFixtures {
         )
     ]
 
-    private static let sampleMatchStatistics = [
-        PublicStatistic(
-            scope: .match,
-            scopeId: "public-final-complete",
-            stage: .podPlay,
-            subject: .team(redTeam),
-            values: ["makes": 6, "attempts": 10, "shootingPercentage": 0.6]
-        )
-    ]
-
-    private static let sampleEvents = [
-        PublicMatchEvent(
-            id: "event-1",
-            sequence: 1,
-            type: "shot_attempt",
-            teamId: redTeam.id,
-            playerId: "red-original",
-            occurredAt: "2027-05-31T18:01:00.000Z",
-            details: ["make": .bool(true)]
-        ),
-        PublicMatchEvent(
-            id: "event-2",
-            sequence: 2,
-            type: "shot_attempt",
-            teamId: blueTeam.id,
-            playerId: "blue-one",
-            occurredAt: "2027-05-31T18:02:00.000Z",
-            details: ["tri": .bool(true)]
-        )
-    ]
-
-    private static let sampleBoxScore = PublicBoxScore(
-        columns: [
-            PublicBoxScoreColumn(key: "makes", label: "Makes", format: .integer),
-            PublicBoxScoreColumn(
-                key: "shootingPercentage",
-                label: "Shooting",
-                format: .percentage
-            )
-        ],
-        rows: [
-            PublicBoxScoreRow(
-                id: "box-red-original",
-                subjectId: "red-original",
-                subjectDisplayName: "Alex Original",
-                subjectType: .player,
-                teamId: redTeam.id,
-                values: ["makes": 3, "shootingPercentage": 0.6]
-            ),
-            PublicBoxScoreRow(
-                id: "box-blue-one",
-                subjectId: "blue-one",
-                subjectDisplayName: "Bailey Blue",
-                subjectType: .player,
-                teamId: blueTeam.id,
-                values: ["makes": 2, "shootingPercentage": 0.4]
-            )
-        ],
-        totals: ["makes": 5]
-    )
-
-    private static let sampleScorecard = PublicScorecard(
-        columns: [
-            PublicScorecardColumn(key: "sequence", label: "Turn", kind: .sequence),
-            PublicScorecardColumn(key: "make", label: "Make", kind: .marker),
-            PublicScorecardColumn(key: "tri", label: "Tri", kind: .marker)
-        ],
-        rows: [
-            PublicScorecardRow(
-                id: "scorecard-1",
-                sequence: 1,
-                side: 1,
-                teamId: redTeam.id,
-                playerId: "red-original",
-                playerDisplayName: "Alex Original",
-                values: ["sequence": .number(1), "make": .bool(true), "tri": .bool(false)]
-            ),
-            PublicScorecardRow(
-                id: "scorecard-2",
-                sequence: 2,
-                side: 2,
-                teamId: blueTeam.id,
-                playerId: "blue-one",
-                playerDisplayName: "Bailey Blue",
-                values: ["sequence": .number(2), "make": .bool(false), "tri": .bool(true)]
-            )
-        ]
-    )
-
     private static let bracket = PublicBracket(
         id: "bracket-2027",
         name: "Championship Bracket",
@@ -662,6 +568,14 @@ nonisolated enum PublicDisplayFixtures {
                 standing(team: longRedTeam, rank: nil, wins: 1, losses: 1, tieGroup: "long-tie"),
                 standing(team: longBlueTeam, rank: nil, wins: 1, losses: 1, tieGroup: "long-tie")
             ]
+        ),
+        PublicPod(
+            id: "pod-b", name: "Pod B", sequence: 2, standingState: .finalized,
+            finalizedAt: "2027-06-01T12:00:00.000Z",
+            standings: [
+                standing(team: greenTeam, rank: 1, wins: 1, losses: 0),
+                standing(team: goldTeam, rank: 2, wins: 0, losses: 1)
+            ]
         )
     ]
 
@@ -676,10 +590,18 @@ nonisolated enum PublicDisplayFixtures {
             blueTeam: longBlueTeam,
             redPlayers: longRosters[0].players,
             bluePlayers: longRosters[1].players,
+            blueSeed: 4,
             redScore: 5,
             blueScore: 5,
             bracketMatchId: "bracket-long",
             startedAt: "2027-06-05T18:00:00.000Z"
+        ),
+        match(
+            id: "public-long-other", instance: 2, stage: .playoffs,
+            status: .scheduled, availability: .notStarted,
+            redTeam: greenTeam, blueTeam: goldTeam,
+            redPlayers: greenPlayers, bluePlayers: goldPlayers,
+            redSeed: 2, blueSeed: 3, bracketMatchId: "bracket-long-other"
         )
     ]
 
@@ -705,33 +627,7 @@ nonisolated enum PublicDisplayFixtures {
         )
     ]
 
-    private static let longBracket = PublicBracket(
-        id: "bracket-long-content",
-        name: "The Championship Bracket with Particularly Long Participant Names",
-        size: 2,
-        rounds: [
-            PublicBracketRound(
-                id: "round-long",
-                name: "Championship Final",
-                sequence: 1,
-                matches: [
-                    PublicBracketMatch(
-                        id: "bracket-long",
-                        round: 1,
-                        position: 1,
-                        status: .inProgress,
-                        matchId: "public-long-match",
-                        replacedMatchId: nil,
-                        slots: [
-                            .team(longRedTeam, seed: 1),
-                            .team(longBlueTeam, seed: 2)
-                        ],
-                        winner: nil
-                    )
-                ]
-            )
-        ]
-    )
+    private static let longBracket = publicPathBracket(red: longRedTeam, blue: longBlueTeam)
 
     private static func match(
         id: String,
@@ -745,6 +641,8 @@ nonisolated enum PublicDisplayFixtures {
         blueTeam: PublicTeamIdentity = PublicDisplayFixtures.blueTeam,
         redPlayers: [PublicPlayer] = PublicDisplayFixtures.historicalRedPlayers,
         bluePlayers: [PublicPlayer] = PublicDisplayFixtures.bluePlayers,
+        redSeed: Int = 1,
+        blueSeed: Int = 2,
         redScore: Int? = nil,
         blueScore: Int? = nil,
         winner: PublicTeamIdentity? = nil,
@@ -787,7 +685,7 @@ nonisolated enum PublicDisplayFixtures {
                     role: .home,
                     team: redTeam,
                     players: redPlayers,
-                    seed: 1,
+                    seed: redSeed,
                     score: redScore,
                     result: redResult
                 ),
@@ -796,7 +694,7 @@ nonisolated enum PublicDisplayFixtures {
                     role: .away,
                     team: blueTeam,
                     players: bluePlayers,
-                    seed: 2,
+                    seed: blueSeed,
                     score: blueScore,
                     result: blueResult
                 )

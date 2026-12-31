@@ -102,6 +102,13 @@ nonisolated struct PublicScorecardDTO: Decodable, Equatable {
     let rows: [PublicScorecardRowDTO]
 }
 
+nonisolated struct PublicMatchupHistoryDTO: Decodable, Equatable {
+    let teamId: String
+    let games: Int
+    let makes: Int
+    let attempts: Int
+}
+
 nonisolated struct PublicMatchDTO: Decodable, Equatable {
     let id: String
     let stage: String
@@ -120,4 +127,5 @@ nonisolated struct PublicMatchDTO: Decodable, Equatable {
     let statistics: [PublicStatisticDTO]
     let boxScore: PublicBoxScoreDTO?
     let scorecard: PublicScorecardDTO?
+    var matchupHistory: [PublicMatchupHistoryDTO]? = nil
 }

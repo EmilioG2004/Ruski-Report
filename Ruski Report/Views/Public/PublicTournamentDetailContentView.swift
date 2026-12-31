@@ -407,6 +407,11 @@ private struct PublicTournamentBracketView: View {
                     count: bracket.rounds.count
                 )
 
+                if let paths = PublicBracketPaths(detail) {
+                    PublicBracketPathsView(paths: paths)
+                        .id(detail.id)
+                }
+
                 ScrollView(.horizontal, showsIndicators: true) {
                     LazyHStack(alignment: .top, spacing: AppLayout.largeSpacing) {
                         ForEach(bracket.rounds) { round in
