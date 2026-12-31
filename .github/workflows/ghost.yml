@@ -53,3 +53,8 @@ jobs:
           npm test -- src/ghost/
       - name: Check pregame and live evaluation against the compiled backend
         run: node --test scripts/ghost/integration/*.test.cjs
+      - name: Exercise private forecasts against disposable M7 scoring
+        working-directory: scripts/ghost/rehearsal
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test
