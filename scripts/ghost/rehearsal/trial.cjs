@@ -39,7 +39,10 @@ function trial(match, {enabled = false, beforeIssue} = {}) {
   let generation = 0, busy = false, advancing = false, closed = false;
   let job = Promise.resolve(), failures = 0;
   const score = (status, scoreAvailability, sessionVersion, projectionVersion, scores, winnerTeamId) => ({
-    schemaVersion: 1, synthetic: true, tournamentId, matchId, status, scoreAvailability, sessionId,
+    schemaVersion: 1, synthetic: true, tournamentId, matchId, status, scoreAvailability,
+    // The correction has a new publication and no active scoring session.
+    // Keep the original M7 command count for reconciliation only.
+    sessionId: outcome ? null : sessionId,
     sessionVersion, projectionVersion, winnerTeamId,
     teams: teamIds.map((id, i) => ({id, name: match.teamNames[i],
       score: scores.find(s => s.teamId === id)?.score ?? null}))

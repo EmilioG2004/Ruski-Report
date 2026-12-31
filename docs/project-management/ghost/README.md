@@ -92,6 +92,8 @@ Keep GHOST disabled by default. Defer physical iPhone qualification until the pr
 
 ### 2. Qualify a private preview with native scoring
 
+See the [private pilot and aggregate report](private-pilot.md) and [simulator results and physical device script](simulator-preview.md) for the synthetic checks. These games do not count toward prospective evidence.
+
 First run a synthetic game through the [private backend](https://github.com/EmilioG2004/Ruski-Report/issues/76) and [internal spectator preview in Simulator](https://github.com/EmilioG2004/Ruski-Report/issues/85). Then [qualify both on a physical iPhone](https://github.com/EmilioG2004/Ruski-Report/issues/65) with GHOST off and on. Keep those results separate from predictive evidence. The preview must be unavailable in Release builds and to public clients. Use an independent, framework-free TypeScript module such as `backend/src/ghost/`. Train offline and ship a versioned set of coefficients. A Pi can evaluate this small arithmetic model without a hosted model service. Measure the actual overhead before enabling it.
 
 1. Read the exact committed projection and its matching live session version. Use the frozen roster, turn and phase plus effective events from `readEffectiveLiveScoringEvents`. Session version and tournament projection version are separate numbers. Never substitute the latest scoring state for an older projection.

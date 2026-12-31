@@ -130,6 +130,7 @@ async function play(mode, connect = async game => ({
       await game.correct();
       await check('corrected');
       assert.equal(game.score().winnerTeamId,teamIds[1]);
+      assert.equal(game.score().sessionId,null);
       assert(game.score().projectionVersion>prior);
       assert.deepEqual((await game.audit()).report,audit.report);
     }
