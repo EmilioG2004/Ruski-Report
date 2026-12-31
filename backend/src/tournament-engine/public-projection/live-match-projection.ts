@@ -3,6 +3,7 @@ import { EnginePersistenceInvariantError } from "../persistence/errors";
 import type { EnginePostgresExecutor } from "../persistence/postgres-engine-executor";
 import { readEffectiveLiveScoringEvents } from "../persistence/postgres-live-scoring.store";
 import { reduceCanonicalRuskiEvents } from "../scoring/canonical-event.reducer";
+import { historyForFrozenLineup } from "./matchup-history";
 import type { CanonicalRuskiScoringTotals } from "../scoring/contracts";
 import type { LiveScoringState } from "../scoring/live";
 import type {
@@ -105,6 +106,7 @@ export async function buildLiveMatchStub(
   }));
   return {
     ...baseline,
+    matchupHistory: historyForFrozenLineup(baseline, participants),
     status: "in_progress",
     scoreAvailability: "partial",
     participants,
@@ -176,7 +178,7 @@ export async function hydrateLiveMatch(
 }
 
 export function liveMatchSummary(detail: CanonicalPublicMatch): CanonicalPublicMatchSummary {
-  const { events, statistics, boxScore, scorecard, ...summary } = detail;
+  const { events, statistics, boxScore, scorecard, matchupHistory, ...summary } = detail;
   return summary;
 }
 

@@ -24,6 +24,7 @@ import {
   PublicTournamentLifecycle
 } from "./contracts";
 import { hydrateLiveMatch, overlayLiveTournament } from "./live-match-projection";
+import { indexMatchupHistory } from "./matchup-history";
 
 interface TournamentRow {
   public_key: string;
@@ -257,6 +258,10 @@ export async function readCanonicalPublicProjectionSource(
       detail
     };
   });
+  const history = indexMatchupHistory(matches.map(item => item.detail));
+  for (const item of matches) {
+    item.detail = { ...item.detail, matchupHistory: history(item.detail) };
+  }
   const summary = toTournamentSummary(tournament);
   const detail = overlayLiveTournament({
     ...summary,
@@ -1105,7 +1110,7 @@ export function toCanonicalMatchSummary(
   match: CanonicalPublicMatch
 ): CanonicalPublicMatchSummary {
   const { events: _events, statistics: _statistics, boxScore: _boxScore,
-    scorecard: _scorecard, ...summary } = match;
+    scorecard: _scorecard, matchupHistory: _history, ...summary } = match;
   return summary;
 }
 

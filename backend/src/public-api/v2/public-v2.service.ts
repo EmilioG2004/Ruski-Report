@@ -142,7 +142,20 @@ export class PublicV2Service {
     if (envelope.match.id !== matchId) {
       throw invalidMaterializedProjection();
     }
-    return envelope;
+    const { matchupHistory, ...match } = envelope.match;
+    if (matchupHistory === undefined) return envelope;
+    // History is optional. Never fail the scoreboard for an invalid sample
+    // or forward identifiers from a participation join.
+    if (!Array.isArray(matchupHistory)) return { ...envelope, match };
+    const history = match.participants.flatMap(({ team }) => {
+      const rows = matchupHistory.filter(row => row?.teamId === team.id);
+      if (rows.length !== 1) return [];
+      const { games, makes, attempts } = rows[0];
+      if (![games, makes, attempts].every(n => Number.isSafeInteger(n) && n >= 0) ||
+          makes > attempts || (games === 0 && attempts > 0)) return [];
+      return [{ teamId: team.id, games, makes, attempts }];
+    });
+    return { ...envelope, match: { ...match, matchupHistory: history } };
   }
 
   private async throwTournamentNotFound(

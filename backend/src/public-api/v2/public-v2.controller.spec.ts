@@ -56,6 +56,16 @@ describe("PublicV2Controller", () => {
     expect(service.getTournament).toHaveBeenCalledWith(V2_TOURNAMENT_ID, 42);
   });
 
+  it("keeps matchup history on the same pinned match request", async () => {
+    const service = serviceStub();
+    const detail = matchEnvelope();
+    detail.match.matchupHistory = [{ teamId: "team-red", games: 2, attempts: 20, makes: 7 }];
+    service.getMatch.mockResolvedValue(detail);
+    const controller = new PublicV2Controller(service);
+    await expect(controller.getMatch("match-1", "4")).resolves.toEqual(detail);
+    expect(service.getMatch).toHaveBeenCalledWith("match-1", 4);
+  });
+
   it.each(["", "0", "-1", "1.5", "1e2", " 2", "9007199254740992"])(
     "rejects invalid projectionVersion '%s' with the stable public error",
     async (value) => {

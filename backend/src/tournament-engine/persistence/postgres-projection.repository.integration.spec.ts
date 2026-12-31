@@ -190,6 +190,9 @@ postgresDescribe("canonical public projection PostgreSQL persistence", () => {
       "phase_transition", "phase_transition", "shot_attempt"
     ]);
     expect(live?.match.scorecard?.rows).toHaveLength(1);
+    expect(live?.match.matchupHistory).toEqual(live?.match.participants.map(p => ({
+      teamId: p.team.id, games: 0, attempts: 0, makes: 0
+    })));
     expect((await reader.findTournament(fixture.input.tournament.publicKey))?.tournament.matches)
       .toEqual(expect.arrayContaining([
         expect.objectContaining({ id: first.id, status: "in_progress" }),
@@ -211,6 +214,9 @@ postgresDescribe("canonical public projection PostgreSQL persistence", () => {
       winner: { id: firstTeam.publicKey }
     });
     expect(finalMatch?.match.scorecard?.rows).toHaveLength(1);
+    expect(finalMatch?.match.matchupHistory).toEqual(live?.match.matchupHistory);
+    expect((await reader.findTournament(fixture.input.tournament.publicKey))?.tournament.matches
+      .some(match => "matchupHistory" in match)).toBe(false);
     const otherMatch = await reader.findMatch(second.id);
     expect(otherMatch?.match.status).toBe("in_progress");
     expect(otherMatch?.match.scorecard?.rows).toHaveLength(1);

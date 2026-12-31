@@ -6,6 +6,7 @@ on:
       - ".github/workflows/ghost.yml"
       - "scripts/ghost/**"
       - "backend/src/ghost/**"
+      - "backend/src/public-api/v2/**"
       - "backend/src/tournament-engine/**"
       - "backend/package*.json"
       - "backend/tsconfig*.json"
@@ -15,6 +16,7 @@ on:
       - ".github/workflows/ghost.yml"
       - "scripts/ghost/**"
       - "backend/src/ghost/**"
+      - "backend/src/public-api/v2/**"
       - "backend/src/tournament-engine/**"
       - "backend/package*.json"
       - "backend/tsconfig*.json"
@@ -50,7 +52,20 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           npm run lint
           npm run build
-          npm test -- src/ghost/
+          npm test -- src/ghost/ src/public-api/v2/ src/tournament-engine/public-projection/matchup-history.spec.ts
+      - name: Verify public projections and legacy compatibility on disposable PostgreSQL
+        working-directory: backend
+        run: |
+          export PATH="$(pg_config --bindir):$PATH"
+          work=$(mktemp -d)
+          initdb -D "$work/pg" -U postgres -E UTF8 --no-locale --auth-local=trust --auth-host=reject
+          pg_ctl -D "$work/pg" -o "-k $work -h ''" -l "$work/database.log" -w start
+          trap 'pg_ctl -D "$work/pg" -m fast -w stop' EXIT
+          createdb -h "$work" -U postgres ghost_clean
+          createdb -h "$work" -U postgres ghost_populated
+          export TEST_DATABASE_URL="postgresql://postgres@localhost/ghost_clean?host=$work"
+          export POPULATED_MIGRATION_DATABASE_URL="postgresql://postgres@localhost/ghost_populated?host=$work"
+          npm run test:postgres
       - name: Check pregame and live evaluation against the compiled backend
         run: node --test scripts/ghost/integration/*.test.cjs
       - name: Exercise private forecasts against disposable M7 scoring

@@ -148,7 +148,16 @@ export interface CanonicalPublicScorecard {
   rows: readonly CanonicalPublicScorecardRow[];
 }
 
+/** Other recorded finals by the same tournament team and participating lineup. */
+export interface PublicMatchupHistory {
+  teamId: string;
+  games: number;
+  makes: number;
+  attempts: number;
+}
+
 export interface CanonicalPublicMatch extends CanonicalPublicMatchSummary {
+  matchupHistory?: readonly PublicMatchupHistory[];
   events: readonly CanonicalPublicMatchEvent[];
   statistics: readonly CanonicalPublicStatistic[];
   boxScore: CanonicalPublicBoxScore | null;

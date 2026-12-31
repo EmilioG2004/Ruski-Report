@@ -18,6 +18,24 @@ import {
 import { PublicV2Service } from "./public-v2.service";
 
 describe("PublicV2Service", () => {
+  it("limits optional history to public aggregates on the requested publication", async () => {
+    const repository = repositoryStub();
+    const detail = matchEnvelope();
+    const extra = { teamId: "team-red", games: 1, makes: 0, attempts: 7, rosterLink: "omit" };
+    detail.match.matchupHistory = [extra, { ...extra, teamId: "team-blue", makes: 8 },
+      { ...extra, teamId: "unrelated" }];
+    repository.findMatch.mockResolvedValue(detail);
+    const service = new PublicV2Service(repository);
+    const result = await service.getMatch(detail.match.id, 4);
+    expect(result.match.matchupHistory).toEqual([{ teamId: "team-red", games: 1, makes: 0, attempts: 7 }]);
+    expect(result.match.participants).toEqual(detail.match.participants);
+    expect(repository.findMatch).toHaveBeenCalledWith(detail.match.id, 4);
+    expect(repository.findTournament).not.toHaveBeenCalled();
+    await expect(service.getMatch(detail.match.id, 5)).rejects.toMatchObject({ statusCode: 500 });
+    repository.findMatch.mockResolvedValue(null);
+    await expect(service.getMatch(detail.match.id, 4)).rejects.toMatchObject({ statusCode: 404 });
+  });
+
   it("returns the exact zero-tournament discovery envelope", async () => {
     const repository = repositoryStub();
     repository.listActiveTournaments.mockResolvedValue([]);
